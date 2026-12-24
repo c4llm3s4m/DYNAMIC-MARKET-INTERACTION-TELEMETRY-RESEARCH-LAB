@@ -67,6 +67,7 @@ import com.siam.dmiatrl.data.model.ConnectionState
 import com.siam.dmiatrl.data.model.DataFreshness
 import com.siam.dmiatrl.data.model.Timeframe
 import com.siam.dmiatrl.ui.components.ObservationInspector
+import com.siam.dmiatrl.ui.components.RavvSettingsSheet
 import com.siam.dmiatrl.ui.components.SymbolSearchSheet
 import com.siam.dmiatrl.ui.theme.BearRed
 import com.siam.dmiatrl.ui.theme.BullGreen
@@ -84,9 +85,12 @@ fun ChartScreen(viewModel: ChartViewModel) {
     val symbols by viewModel.availableSymbols.collectAsStateWithLifecycle()
     val liveTick by viewModel.liveTick.collectAsStateWithLifecycle()
     val crosshair by viewModel.crosshair.collectAsStateWithLifecycle()
+    val ravvSeries by viewModel.ravvSeries.collectAsStateWithLifecycle()
+    val ravvLiveBar by viewModel.ravvLiveBar.collectAsStateWithLifecycle()
 
     val scrollController = remember { ChartScrollController() }
     var showSymbolSheet by remember { mutableStateOf(false) }
+    var showRavvSheet by remember { mutableStateOf(false) }
 
     // Light 1s ticker strictly for freshness age text (does not touch chart WebView)
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -124,10 +128,12 @@ fun ChartScreen(viewModel: ChartViewModel) {
             onRefresh = { viewModel.refresh() }
         )
 
-        // 2. Timeframe Selector Bar
+        // 2. Timeframe Selector Bar + Compact RAVV Indicator Pill
         TimeframeBar(
             selected = chrome.selectedTimeframe,
-            onSelect = { viewModel.selectTimeframe(it) }
+            ravvEnabled = chrome.ravvSettings.enabled,
+            onSelect = { viewModel.selectTimeframe(it) },
+            onOpenRavvSettings = { showRavvSheet = true }
         )
 
         // 3. Compact OHLCV Readout Strip (shows hovered crosshair candle or latest live bar)
@@ -170,6 +176,10 @@ fun ChartScreen(viewModel: ChartViewModel) {
             LightweightChartView(
                 windowState = windowState,
                 liveTick = liveTick,
+                ravvSeries = ravvSeries,
+                ravvLiveBar = ravvLiveBar,
+                ravvEnabled = chrome.ravvSettings.enabled,
+                ravvShowLabels = chrome.ravvSettings.showLabels,
                 pricePrecision = precision,
                 tickSize = chrome.activeMetadata.tickSize,
                 isDarkTheme = chrome.isDarkTheme,
@@ -279,6 +289,15 @@ fun ChartScreen(viewModel: ChartViewModel) {
             selectedSymbol = chrome.selectedSymbol,
             onSelectSymbol = { viewModel.selectSymbol(it) },
             onDismiss = { showSymbolSheet = false }
+        )
+    }
+
+    if (showRavvSheet) {
+        RavvSettingsSheet(
+            currentSettings = chrome.ravvSettings,
+            onApply = { viewModel.updateRavvSettings(it) },
+            onResetDefaults = { viewModel.resetRavvSettings() },
+            onDismiss = { showRavvSheet = false }
         )
     }
 }
@@ -445,7 +464,9 @@ private fun FreshnessPill(
 @Composable
 private fun TimeframeBar(
     selected: Timeframe,
-    onSelect: (Timeframe) -> Unit
+    ravvEnabled: Boolean,
+    onSelect: (Timeframe) -> Unit,
+    onOpenRavvSettings: () -> Unit
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -455,38 +476,83 @@ private fun TimeframeBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 10.dp, vertical = 5.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                for (tf in Timeframe.entries) {
-                    val active = tf == selected
-                    Surface(
-                        color = if (active) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            Color.Transparent
-                        },
-                        shape = RoundedCornerShape(6.dp),
-                        border = if (active) {
-                            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f))
-                        } else {
-                            null
-                        },
-                        modifier = Modifier.clickable { onSelect(tf) }
-                    ) {
-                        Text(
-                            text = tf.label,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
-                            ),
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    for (tf in Timeframe.entries) {
+                        val active = tf == selected
+                        Surface(
                             color = if (active) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                Color.Transparent
+                            },
+                            shape = RoundedCornerShape(6.dp),
+                            border = if (active) {
+                                BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f))
+                            } else {
+                                null
+                            },
+                            modifier = Modifier.clickable { onSelect(tf) }
+                        ) {
+                            Text(
+                                text = tf.label,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                                ),
+                                color = if (active) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(6.dp))
+
+                Surface(
+                    color = if (ravvEnabled) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (ravvEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                    ),
+                    modifier = Modifier.clickable { onOpenRavvSettings() }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(if (ravvEnabled) BullGreen else MaterialTheme.colorScheme.onSurfaceVariant)
+                        )
+                        Text(
+                            text = "RAVV",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = if (ravvEnabled) {
                                 MaterialTheme.colorScheme.primary
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            }
                         )
                     }
                 }

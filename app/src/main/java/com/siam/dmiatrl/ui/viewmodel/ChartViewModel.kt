@@ -20,11 +20,19 @@ import com.siam.dmiatrl.data.network.BinanceFuturesApi
 import com.siam.dmiatrl.data.pref.AppPreferences
 import com.siam.dmiatrl.data.repository.MarketDataRepository
 import com.siam.dmiatrl.indicator.IndicatorRegistry
+import com.siam.dmiatrl.indicator.ravv.RavvAdxAnchoredVwap
+import com.siam.dmiatrl.indicator.ravv.RavvBarOutput
+import com.siam.dmiatrl.indicator.ravv.RavvSeriesResult
+import com.siam.dmiatrl.indicator.ravv.RavvSettings
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class ChartChromeState(
     val selectedSymbol: String = MarketSymbol.DEFAULT_SYMBOL,
@@ -36,7 +44,17 @@ data class ChartChromeState(
     val pendingRangeStartMs: Long? = null,
     val isInspectorExpanded: Boolean = false,
     val isScrolledAway: Boolean = false,
-    val statusNotice: String? = null
+    val statusNotice: String? = null,
+    val ravvSettings: RavvSettings = RavvSettings()
+)
+
+private data class RavvComputeKey(
+    val symbol: String,
+    val timeframe: Timeframe,
+    val closedCount: Int,
+    val firstOpenMs: Long,
+    val lastClosedOpenMs: Long,
+    val gapCount: Int
 )
 
 class ChartViewModel(
@@ -48,7 +66,10 @@ class ChartViewModel(
     private val cache = SqliteCandleCache(application)
     private val api = BinanceFuturesApi()
 
-    val indicatorRegistry = IndicatorRegistry()
+    private val initialRavvSettings = prefs.getRavvSettings()
+    val indicatorRegistry = IndicatorRegistry(
+        initialIndicators = listOf(RavvAdxAnchoredVwap(initialRavvSettings))
+    )
 
     private val repository = MarketDataRepository(
         api = api,
@@ -65,6 +86,12 @@ class ChartViewModel(
     private val _crosshair = MutableStateFlow<CrosshairReadout?>(null)
     val crosshair: StateFlow<CrosshairReadout?> = _crosshair.asStateFlow()
 
+    private val _ravvSeries = MutableStateFlow<RavvSeriesResult?>(null)
+    val ravvSeries: StateFlow<RavvSeriesResult?> = _ravvSeries.asStateFlow()
+
+    private val _ravvLiveBar = MutableStateFlow<RavvBarOutput?>(null)
+    val ravvLiveBar: StateFlow<RavvBarOutput?> = _ravvLiveBar.asStateFlow()
+
     private val _chromeState = MutableStateFlow(
         ChartChromeState(
             selectedSymbol = savedStateHandle.get<String>(KEY_SYMBOL) ?: prefs.getSelectedSymbol(),
@@ -74,7 +101,8 @@ class ChartViewModel(
             isDarkTheme = savedStateHandle.get<Boolean>(KEY_DARK_THEME) ?: prefs.isDarkTheme(),
             toolMode = savedStateHandle.get<String>(KEY_TOOL_MODE)
                 ?.let { runCatching { ChartToolMode.valueOf(it) }.getOrNull() }
-                ?: ChartToolMode.BROWSE
+                ?: ChartToolMode.BROWSE,
+            ravvSettings = initialRavvSettings
         )
     )
     val chromeState: StateFlow<ChartChromeState> = _chromeState.asStateFlow()
@@ -90,10 +118,31 @@ class ChartViewModel(
             }
         }
 
-        // Keep an active CandleSelection synced if it points to the forming candle receiving live ticks.
+        // Recompute full chronological RAVV series ONLY when closed history, symbol/TF, or gaps change.
+        // Never recalculates on crosshair moves, zoom/pan, or intra-bar forming ticks.
+        viewModelScope.launch {
+            windowState
+                .map { w ->
+                    RavvComputeKey(
+                        symbol = w.symbol,
+                        timeframe = w.timeframe,
+                        closedCount = w.closedCandles.size,
+                        firstOpenMs = w.closedCandles.firstOrNull()?.openTimeMs ?: -1L,
+                        lastClosedOpenMs = w.closedCandles.lastOrNull()?.openTimeMs ?: -1L,
+                        gapCount = w.gaps.size
+                    )
+                }
+                .distinctUntilChanged()
+                .collect {
+                    recomputeRavvSeries(windowState.value, _chromeState.value.ravvSettings)
+                }
+        }
+
+        // Keep an active CandleSelection synced and update provisional forming RAVV bar in O(1).
         viewModelScope.launch {
             repository.liveTick.collect { tick ->
                 if (tick == null) return@collect
+
                 _chromeState.update { state ->
                     val sel = state.selection
                     if (sel is ChartSelection.CandleSelection &&
@@ -106,8 +155,87 @@ class ChartViewModel(
                         state
                     }
                 }
+
+                val ravvSettings = _chromeState.value.ravvSettings
+                val series = _ravvSeries.value
+                val window = windowState.value
+                if (ravvSettings.enabled && !tick.isClosed && series != null &&
+                    series.symbol == window.symbol &&
+                    series.timeframe == window.timeframe &&
+                    series.finalizedState != null &&
+                    tick.openTimeMs > series.finalizedState.lastOpenTimeMs
+                ) {
+                    val provisional = RavvAdxAnchoredVwap.computeProvisionalFormingBar(
+                        finalizedState = series.finalizedState,
+                        formingCandle = tick,
+                        timeframe = window.timeframe,
+                        rawSettings = ravvSettings
+                    )
+                    _ravvLiveBar.value = provisional
+                }
             }
         }
+    }
+
+    private fun recomputeRavvSeries(window: MarketWindowState, settings: RavvSettings) {
+        if (!settings.enabled || window.closedCandles.isEmpty() && window.formingCandle == null) {
+            _ravvSeries.value = RavvSeriesResult(
+                symbol = window.symbol,
+                timeframe = window.timeframe,
+                settings = settings,
+                bars = emptyList(),
+                finalizedCount = 0,
+                finalizedState = null
+            )
+            _ravvLiveBar.value = null
+            return
+        }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.Default) {
+                RavvAdxAnchoredVwap.computeSeries(
+                    symbol = window.symbol,
+                    timeframe = window.timeframe,
+                    candles = window.allCandlesAscending(),
+                    rawSettings = settings
+                )
+            }
+            // Discard stale background compute if market or settings changed mid-flight.
+            val currentWindow = windowState.value
+            val currentSettings = _chromeState.value.ravvSettings
+            if (result.symbol == currentWindow.symbol &&
+                result.timeframe == currentWindow.timeframe &&
+                result.settings == currentSettings.validated()
+            ) {
+                _ravvSeries.value = result
+                val forming = currentWindow.formingCandle
+                _ravvLiveBar.value = if (forming != null && result.finalizedState != null &&
+                    forming.openTimeMs > result.finalizedState.lastOpenTimeMs
+                ) {
+                    RavvAdxAnchoredVwap.computeProvisionalFormingBar(
+                        finalizedState = result.finalizedState,
+                        formingCandle = forming,
+                        timeframe = currentWindow.timeframe,
+                        rawSettings = currentSettings
+                    )
+                } else {
+                    null
+                }
+            }
+        }
+    }
+
+    fun updateRavvSettings(settings: RavvSettings) {
+        val clean = settings.validated()
+        if (clean == _chromeState.value.ravvSettings) return
+        prefs.saveRavvSettings(clean)
+        indicatorRegistry.register(RavvAdxAnchoredVwap(clean))
+        _chromeState.update { it.copy(ravvSettings = clean) }
+        // Recalculate purely from cached window candles — zero REST/WS reload.
+        recomputeRavvSeries(windowState.value, clean)
+    }
+
+    fun resetRavvSettings() {
+        updateRavvSettings(RavvSettings(enabled = _chromeState.value.ravvSettings.enabled))
     }
 
     private fun updateActiveMetadata(symbol: String, list: List<MarketSymbol>) {
@@ -124,6 +252,7 @@ class ChartViewModel(
         prefs.setSelectedSymbol(clean)
         updateActiveMetadata(clean, availableSymbols.value)
         _crosshair.value = null
+        _ravvLiveBar.value = null
         _chromeState.update {
             it.copy(
                 selectedSymbol = clean,
@@ -141,6 +270,7 @@ class ChartViewModel(
         savedStateHandle[KEY_TIMEFRAME] = timeframe.apiValue
         prefs.setSelectedTimeframe(timeframe)
         _crosshair.value = null
+        _ravvLiveBar.value = null
         _chromeState.update {
             it.copy(
                 selectedTimeframe = timeframe,

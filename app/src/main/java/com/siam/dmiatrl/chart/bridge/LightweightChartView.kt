@@ -24,6 +24,9 @@ import com.siam.dmiatrl.chart.selection.ChartSelection
 import com.siam.dmiatrl.chart.selection.ChartToolMode
 import com.siam.dmiatrl.data.model.Candle
 import com.siam.dmiatrl.data.model.MarketWindowState
+import com.siam.dmiatrl.indicator.ravv.RavvBarOutput
+import com.siam.dmiatrl.indicator.ravv.RavvOverlayRenderer
+import com.siam.dmiatrl.indicator.ravv.RavvSeriesResult
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.util.Locale
@@ -61,6 +64,10 @@ private val bridgeJson = Json { ignoreUnknownKeys = true }
 fun LightweightChartView(
     windowState: MarketWindowState,
     liveTick: Candle?,
+    ravvSeries: RavvSeriesResult?,
+    ravvLiveBar: RavvBarOutput?,
+    ravvEnabled: Boolean,
+    ravvShowLabels: Boolean,
     pricePrecision: Int,
     tickSize: Double,
     isDarkTheme: Boolean,
@@ -86,6 +93,7 @@ fun LightweightChartView(
     var lastRenderedClosedCount by remember { mutableStateOf(0) }
     var lastRenderedGapCount by remember { mutableStateOf(0) }
     var lastLiveUpdateKey by remember { mutableStateOf("") }
+    var lastRavvLiveKey by remember { mutableStateOf("") }
 
     val currentOnCrosshair by rememberUpdatedState(onCrosshairChanged)
     val currentOnCandleTap by rememberUpdatedState(onCandleTap)
@@ -299,6 +307,38 @@ fun LightweightChartView(
         lastLiveUpdateKey = key
         val barJson = formatBarJson(liveTick)
         webViewRef?.evaluateJavascript("window.dmiatrl.updateCandle($barJson);", null)
+    }
+
+    // RAVV V1.2 theme style sync (switches VWAP white/dark-slate on theme toggle)
+    LaunchedEffect(isChartReady, isDarkTheme) {
+        if (!isChartReady) return@LaunchedEffect
+        val styleJson = RavvOverlayRenderer.toStyleConfigJson(isDarkTheme)
+        webViewRef?.evaluateJavascript("window.dmiatrl.setRavvStyle($styleJson);", null)
+    }
+
+    // RAVV V1.2 full series sync (runs only on closed history, settings, or enable changes)
+    val matchingRavvSeries = ravvSeries?.takeIf {
+        it.symbol == windowState.symbol && it.timeframe == windowState.timeframe
+    }
+    LaunchedEffect(isChartReady, windowState.symbol, windowState.timeframe, matchingRavvSeries, ravvEnabled, ravvShowLabels) {
+        if (!isChartReady) return@LaunchedEffect
+        val payload = RavvOverlayRenderer.toSeriesPayloadJson(
+            enabled = ravvEnabled,
+            showLabels = ravvShowLabels,
+            bars = matchingRavvSeries?.bars.orEmpty()
+        )
+        webViewRef?.evaluateJavascript("window.dmiatrl.setRavvData($payload);", null)
+        lastRavvLiveKey = ""
+    }
+
+    // RAVV V1.2 incremental O(1) forming-bar update
+    LaunchedEffect(isChartReady, ravvEnabled, ravvLiveBar, matchingRavvSeries) {
+        if (!isChartReady || !ravvEnabled || ravvLiveBar == null || matchingRavvSeries == null) return@LaunchedEffect
+        val key = "${ravvLiveBar.openTimeMs}_${ravvLiveBar.adx}_${ravvLiveBar.vwap}_${ravvLiveBar.upper3}_${ravvLiveBar.lower3}_${ravvLiveBar.candleColor}_${ravvLiveBar.label}"
+        if (key == lastRavvLiveKey) return@LaunchedEffect
+        lastRavvLiveKey = key
+        val barPayload = RavvOverlayRenderer.toSingleBarPayloadJson(ravvLiveBar)
+        webViewRef?.evaluateJavascript("window.dmiatrl.updateRavvBar($barPayload);", null)
     }
 
     // Active selection overlay sync

@@ -4,13 +4,14 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.siam.dmiatrl.data.model.MarketSymbol
 import com.siam.dmiatrl.data.model.Timeframe
+import com.siam.dmiatrl.indicator.ravv.RavvSettings
 import kotlinx.serialization.json.Json
 
 class AppPreferences(context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     companion object {
         private const val PREFS_NAME = "dmiatrl_prefs"
@@ -19,6 +20,7 @@ class AppPreferences(context: Context) {
         private const val KEY_DARK_THEME = "dark_theme"
         private const val KEY_SYMBOLS_JSON = "cached_symbols_json"
         private const val KEY_SYMBOLS_FETCHED_MS = "cached_symbols_fetched_ms"
+        private const val KEY_RAVV_SETTINGS_JSON = "ravv_settings_json"
         private const val SYMBOLS_TTL_MS = 6L * 3_600_000L
     }
 
@@ -62,6 +64,19 @@ class AppPreferences(context: Context) {
                 .putString(KEY_SYMBOLS_JSON, encoded)
                 .putLong(KEY_SYMBOLS_FETCHED_MS, fetchedAtMs)
                 .apply()
+        }
+    }
+
+    fun getRavvSettings(): RavvSettings {
+        val raw = prefs.getString(KEY_RAVV_SETTINGS_JSON, null) ?: return RavvSettings()
+        return runCatching { json.decodeFromString<RavvSettings>(raw).validated() }
+            .getOrElse { RavvSettings() }
+    }
+
+    fun saveRavvSettings(settings: RavvSettings) {
+        val clean = settings.validated()
+        runCatching { json.encodeToString(clean) }.getOrNull()?.let { encoded ->
+            prefs.edit().putString(KEY_RAVV_SETTINGS_JSON, encoded).apply()
         }
     }
 }

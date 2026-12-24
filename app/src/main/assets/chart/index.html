@@ -31,6 +31,13 @@
     overflow: hidden;
     z-index: 4;
   }
+  #ravvCanvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
   #rangeBox {
     position: absolute;
     display: none;
@@ -66,6 +73,7 @@
 <div id="root">
   <div id="chart"></div>
   <div id="overlay">
+    <canvas id="ravvCanvas"></canvas>
     <div id="rangeBox"></div>
     <div id="rangePendingLine"><div id="rangePendingBadge">Range Start</div></div>
   </div>
@@ -74,6 +82,8 @@
 (function () {
   const LWC = window.LightweightCharts;
   const chartEl = document.getElementById('chart');
+  const ravvCanvas = document.getElementById('ravvCanvas');
+  const ravvCtx = ravvCanvas.getContext('2d');
   const rangeBox = document.getElementById('rangeBox');
   const rangePendingLine = document.getElementById('rangePendingLine');
 
@@ -86,6 +96,28 @@
   let candleCount = 0;
   let lastCandleTimeSec = null;
   let lastBarMap = new Map(); // timeSec -> bar object
+
+  // RAVV V1.2 state (clouds, style_linebr lines, and labels all share one DPR-scaled canvas
+  // so inactive periods & history gaps NEVER bridge with connecting line segments).
+  let ravvEnabled = false;
+  let ravvShowLabels = true;
+  let ravvBars = [];
+  let ravvBarColorMap = new Map(); // timeSec -> 0|1|2
+  let ravvStyle = {
+    vwap: '#FFFFFF',
+    u1: 'rgba(255, 170, 0, 0.70)',
+    u2: 'rgba(255, 85, 0, 0.90)',
+    u3: 'rgba(255, 0, 0, 1.00)',
+    l1: 'rgba(0, 255, 170, 0.70)',
+    l2: 'rgba(0, 230, 255, 0.90)',
+    l3: 'rgba(0, 85, 255, 1.00)',
+    cloudUp: 'rgba(255, 0, 0, 0.15)',
+    cloudLo: 'rgba(0, 0, 255, 0.15)',
+    barHigh: '#00E6FF',
+    barLow: 'rgba(120, 123, 134, 0.50)',
+    lblStart: 'rgba(76, 175, 80, 0.80)',
+    lblEnd: 'rgba(255, 82, 82, 0.80)'
+  };
 
   let priceLineHandle = null;
   let candleMarkerApi = null;
@@ -256,6 +288,50 @@
     return bar.close >= bar.open ? t.volUp : t.volDown;
   }
 
+  function toStyledCandle(b) {
+    const out = { time: b.time, open: b.open, high: b.high, low: b.low, close: b.close };
+    if (ravvEnabled) {
+      const code = ravvBarColorMap.get(b.time) || 0;
+      if (code === 1) {
+        out.color = ravvStyle.barHigh;
+        out.borderColor = ravvStyle.barHigh;
+        out.wickColor = ravvStyle.barHigh;
+      } else if (code === 2) {
+        out.color = ravvStyle.barLow;
+        out.borderColor = ravvStyle.barLow;
+        out.wickColor = ravvStyle.barLow;
+      }
+    }
+    return out;
+  }
+
+  function reapplyCandleColors() {
+    if (lastBarMap.size === 0) return;
+    const styled = [];
+    lastBarMap.forEach((b) => styled.push(toStyledCandle(b)));
+    candleSeries.setData(styled);
+  }
+
+  function getMainPaneHeight() {
+    let mainPaneHeight = chartEl.clientHeight - 28;
+    try {
+      if (usesMultiPane && chart.panes && chart.panes().length >= 1) {
+        const h = chart.panes()[0].getHeight();
+        if (h && h > 40) mainPaneHeight = h;
+      }
+    } catch (_) {}
+    return mainPaneHeight;
+  }
+
+  function getPlotWidth() {
+    const totalW = chartEl.clientWidth;
+    try {
+      const psW = chart.priceScale('right').width();
+      if (psW && psW > 0 && psW < totalW) return totalW - psW;
+    } catch (_) {}
+    return Math.max(0, totalW - 60);
+  }
+
   function scheduleOverlaySync() {
     if (rafOverlayId || isDisposed) return;
     rafOverlayId = requestAnimationFrame(() => {
@@ -264,16 +340,235 @@
     });
   }
 
+  function drawCloudRuns(ctx, ts, keyA, keyB, fillColor, plotWidth) {
+    ctx.fillStyle = fillColor;
+    let run = [];
+
+    function flushRun() {
+      if (run.length < 2) {
+        run = [];
+        return;
+      }
+      ctx.beginPath();
+      ctx.moveTo(run[0].x, run[0].yA);
+      for (let i = 1; i < run.length; i++) {
+        ctx.lineTo(run[i].x, run[i].yA);
+      }
+      for (let i = run.length - 1; i >= 0; i--) {
+        ctx.lineTo(run[i].x, run[i].yB);
+      }
+      ctx.closePath();
+      ctx.fill();
+      run = [];
+    }
+
+    for (let i = 0; i < ravvBars.length; i++) {
+      const rb = ravvBars[i];
+      if (rb.gap === 1) flushRun();
+      const vA = rb[keyA];
+      const vB = rb[keyB];
+      if (vA === null || vA === undefined || vB === null || vB === undefined || !isFinite(vA) || !isFinite(vB)) {
+        flushRun();
+        continue;
+      }
+      const x = ts.timeToCoordinate(rb.t);
+      if (x === null) {
+        flushRun();
+        continue;
+      }
+      if (x < -120 && i < ravvBars.length - 1) {
+        const nextX = ts.timeToCoordinate(ravvBars[i + 1].t);
+        if (nextX !== null && nextX < -120) {
+          flushRun();
+          continue;
+        }
+      }
+      if (x > plotWidth + 120) {
+        if (run.length > 0) {
+          const yA = candleSeries.priceToCoordinate(vA);
+          const yB = candleSeries.priceToCoordinate(vB);
+          if (yA !== null && yB !== null) run.push({ x, yA, yB });
+        }
+        flushRun();
+        break;
+      }
+      const yA = candleSeries.priceToCoordinate(vA);
+      const yB = candleSeries.priceToCoordinate(vB);
+      if (yA === null || yB === null) {
+        flushRun();
+        continue;
+      }
+      run.push({ x, yA, yB });
+    }
+    flushRun();
+  }
+
+  /**
+   * Renders a plot with exact Pine `plot.style_linebr` semantics:
+   * breaks cleanly on null values, missing coordinates, and history gaps (`rb.gap === 1`).
+   */
+  function drawLineBr(ctx, ts, key, strokeColor, lineWidth, plotWidth) {
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth = lineWidth;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    let inRun = false;
+    let lastPt = null;
+
+    function flushPath() {
+      if (inRun) {
+        ctx.stroke();
+        inRun = false;
+      }
+      lastPt = null;
+    }
+
+    for (let i = 0; i < ravvBars.length; i++) {
+      const rb = ravvBars[i];
+      if (rb.gap === 1) flushPath();
+      const val = rb[key];
+      if (val === null || val === undefined || !isFinite(val)) {
+        flushPath();
+        continue;
+      }
+      const x = ts.timeToCoordinate(rb.t);
+      if (x === null) {
+        flushPath();
+        continue;
+      }
+      if (x < -120 && i < ravvBars.length - 1) {
+        const nextX = ts.timeToCoordinate(ravvBars[i + 1].t);
+        if (nextX !== null && nextX < -120) {
+          flushPath();
+          continue;
+        }
+      }
+      const y = candleSeries.priceToCoordinate(val);
+      if (y === null) {
+        flushPath();
+        continue;
+      }
+      if (x > plotWidth + 120) {
+        if (inRun) {
+          ctx.lineTo(x, y);
+        }
+        flushPath();
+        break;
+      }
+      if (!inRun) {
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        inRun = true;
+        lastPt = { x, y };
+      } else {
+        ctx.lineTo(x, y);
+        lastPt = { x, y };
+      }
+    }
+    if (lastPt && inRun) {
+      ctx.stroke();
+    }
+  }
+
+  function drawResetLabel(ctx, x, yHigh, text, bgColor, plotWidth) {
+    ctx.font = '600 9px -apple-system, Roboto, sans-serif';
+    const textW = ctx.measureText(text).width;
+    const padX = 5;
+    const boxW = textW + padX * 2;
+    const boxH = 15;
+    const pointerH = 4;
+    const tipY = yHigh - 2;
+    const boxY = tipY - pointerH - boxH;
+    let boxX = x - boxW / 2;
+    boxX = Math.max(2, Math.min(plotWidth - boxW - 2, boxX));
+
+    ctx.fillStyle = bgColor;
+    ctx.beginPath();
+    const r = 3;
+    ctx.moveTo(boxX + r, boxY);
+    ctx.lineTo(boxX + boxW - r, boxY);
+    ctx.quadraticCurveTo(boxX + boxW, boxY, boxX + boxW, boxY + r);
+    ctx.lineTo(boxX + boxW, boxY + boxH - r);
+    ctx.quadraticCurveTo(boxX + boxW, boxY + boxH, boxX + boxW - r, boxY + boxH);
+    const tipX = Math.max(boxX + 4, Math.min(boxX + boxW - 4, x));
+    ctx.lineTo(tipX + 3.5, boxY + boxH);
+    ctx.lineTo(tipX, tipY);
+    ctx.lineTo(tipX - 3.5, boxY + boxH);
+    ctx.lineTo(boxX + r, boxY + boxH);
+    ctx.quadraticCurveTo(boxX, boxY + boxH, boxX, boxY + boxH - r);
+    ctx.lineTo(boxX, boxY + r);
+    ctx.quadraticCurveTo(boxX, boxY, boxX + r, boxY);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, boxX + boxW / 2, boxY + boxH / 2 + 0.5);
+  }
+
+  function renderRavvCanvas(mainPaneHeight) {
+    const w = chartEl.clientWidth;
+    const h = chartEl.clientHeight;
+    const dpr = window.devicePixelRatio || 1;
+    const targetW = Math.max(1, Math.round(w * dpr));
+    const targetH = Math.max(1, Math.round(h * dpr));
+    if (ravvCanvas.width !== targetW || ravvCanvas.height !== targetH) {
+      ravvCanvas.width = targetW;
+      ravvCanvas.height = targetH;
+    }
+    ravvCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ravvCtx.clearRect(0, 0, w, h);
+
+    if (!ravvEnabled || ravvBars.length === 0) return;
+
+    const ts = chart.timeScale();
+    const plotWidth = getPlotWidth();
+    if (plotWidth <= 0 || mainPaneHeight <= 0) return;
+
+    ravvCtx.save();
+    ravvCtx.beginPath();
+    ravvCtx.rect(0, 0, plotWidth, mainPaneHeight);
+    ravvCtx.clip();
+
+    // 1. Execution Clouds (u2-u3 red, l2-l3 blue) — never bridge gaps or inactive bars
+    drawCloudRuns(ravvCtx, ts, 'u2', 'u3', ravvStyle.cloudUp, plotWidth);
+    drawCloudRuns(ravvCtx, ts, 'l2', 'l3', ravvStyle.cloudLo, plotWidth);
+
+    // 2. All 7 plot.style_linebr lines (guaranteed zero connecting lines across inactive spans)
+    drawLineBr(ravvCtx, ts, 'l1', ravvStyle.l1, 1, plotWidth);
+    drawLineBr(ravvCtx, ts, 'l2', ravvStyle.l2, 1, plotWidth);
+    drawLineBr(ravvCtx, ts, 'l3', ravvStyle.l3, 2, plotWidth);
+    drawLineBr(ravvCtx, ts, 'u1', ravvStyle.u1, 1, plotWidth);
+    drawLineBr(ravvCtx, ts, 'u2', ravvStyle.u2, 1, plotWidth);
+    drawLineBr(ravvCtx, ts, 'u3', ravvStyle.u3, 2, plotWidth);
+    drawLineBr(ravvCtx, ts, 'vw', ravvStyle.vwap, 2, plotWidth);
+
+    // 3. Trend Start / Trend End Reset Labels placed exactly at candle high
+    if (ravvShowLabels) {
+      for (let i = 0; i < ravvBars.length; i++) {
+        const rb = ravvBars[i];
+        if (rb.lb !== 1 && rb.lb !== 2) continue;
+        const x = ts.timeToCoordinate(rb.t);
+        if (x === null || x < -60 || x > plotWidth + 60) continue;
+        const yHigh = candleSeries.priceToCoordinate(rb.h);
+        if (yHigh === null || yHigh < -20 || yHigh > mainPaneHeight + 20) continue;
+        if (rb.lb === 1) {
+          drawResetLabel(ravvCtx, x, yHigh, 'TREND START', ravvStyle.lblStart, plotWidth);
+        } else {
+          drawResetLabel(ravvCtx, x, yHigh, 'TREND END', ravvStyle.lblEnd, plotWidth);
+        }
+      }
+    }
+
+    ravvCtx.restore();
+  }
+
   function syncOverlays() {
     const ts = chart.timeScale();
-    const chartHeight = chartEl.clientHeight;
-    let mainPaneHeight = chartHeight - 28;
-    try {
-      if (usesMultiPane && chart.panes && chart.panes().length >= 1) {
-        const h = chart.panes()[0].getHeight();
-        if (h && h > 40) mainPaneHeight = h;
-      }
-    } catch (_) {}
+    const mainPaneHeight = getMainPaneHeight();
+
+    renderRavvCanvas(mainPaneHeight);
 
     if (pendingRangeAnchor) {
       const x = ts.timeToCoordinate(pendingRangeAnchor.timeSec);
@@ -533,6 +828,64 @@
       });
     },
 
+    setRavvStyle: function (styleObj) {
+      if (!styleObj) return;
+      ravvStyle = Object.assign({}, ravvStyle, styleObj);
+      reapplyCandleColors();
+      scheduleOverlaySync();
+    },
+
+    setRavvData: function (payload) {
+      if (!payload || !payload.enabled || !Array.isArray(payload.bars) || payload.bars.length === 0) {
+        ravvEnabled = false;
+        ravvShowLabels = payload ? Boolean(payload.showLabels) : true;
+        ravvBars = [];
+        ravvBarColorMap.clear();
+        reapplyCandleColors();
+        scheduleOverlaySync();
+        return;
+      }
+
+      ravvEnabled = true;
+      ravvShowLabels = Boolean(payload.showLabels);
+      ravvBars = payload.bars;
+      ravvBarColorMap = new Map();
+
+      for (let i = 0; i < ravvBars.length; i++) {
+        const rb = ravvBars[i];
+        if (rb.bc === 1 || rb.bc === 2) {
+          ravvBarColorMap.set(rb.t, rb.bc);
+        }
+      }
+
+      reapplyCandleColors();
+      scheduleOverlaySync();
+    },
+
+    updateRavvBar: function (rb) {
+      if (!ravvEnabled || !rb || typeof rb.t !== 'number') return;
+      const lastIdx = ravvBars.length - 1;
+      if (lastIdx >= 0 && ravvBars[lastIdx].t === rb.t) {
+        ravvBars[lastIdx] = rb;
+      } else if (lastIdx < 0 || rb.t > ravvBars[lastIdx].t) {
+        ravvBars.push(rb);
+      } else {
+        return;
+      }
+
+      if (rb.bc === 1 || rb.bc === 2) {
+        ravvBarColorMap.set(rb.t, rb.bc);
+      } else {
+        ravvBarColorMap.delete(rb.t);
+      }
+
+      const bar = lastBarMap.get(rb.t);
+      if (bar) {
+        candleSeries.update(toStyledCandle(bar));
+      }
+      scheduleOverlaySync();
+    },
+
     setCandles: function (seriesKey, bars, gaps, preserveViewport) {
       const isNewSeries = seriesKey !== currentSeriesKey;
       const prevRange = (!isNewSeries && preserveViewport) ? chart.timeScale().getVisibleLogicalRange() : null;
@@ -547,7 +900,7 @@
       for (let i = 0; i < bars.length; i++) {
         const b = bars[i];
         lastBarMap.set(b.time, b);
-        cData[i] = { time: b.time, open: b.open, high: b.high, low: b.low, close: b.close };
+        cData[i] = toStyledCandle(b);
         vData[i] = { time: b.time, value: b.volume, color: volumeColor(b) };
       }
 
@@ -560,6 +913,8 @@
       if (isNewSeries) {
         lastOldestRequested = null;
         pendingRangeAnchor = null;
+        ravvBars = [];
+        ravvBarColorMap.clear();
         chart.timeScale().scrollToRealTime();
       } else if (prevRange && bars.length > prevCount && prevFirstTime !== null && bars.length > 0) {
         const oldestPrepended = bars[0].time < prevFirstTime;
@@ -586,13 +941,7 @@
       if (!bar || typeof bar.time !== 'number') return;
       const isNew = !lastBarMap.has(bar.time);
       lastBarMap.set(bar.time, bar);
-      candleSeries.update({
-        time: bar.time,
-        open: bar.open,
-        high: bar.high,
-        low: bar.low,
-        close: bar.close
-      });
+      candleSeries.update(toStyledCandle(bar));
       volumeSeries.update({
         time: bar.time,
         value: bar.volume,
