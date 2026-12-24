@@ -295,7 +295,7 @@ fun CreateVisualBuilderTab(
                 Text("Add Condition Group")
             }
             Text(
-                text = "Note: RAVV V1.2 is cosmetic/visual only and is excluded from all telemetry & rules. Saving keeps the rule Disabled until explicitly started in Harvest or My Rules.",
+                text = "Rule Studio uses Cards 1–9 telemetry (scanner.*) only; chart indicators (RAVV/TSI/RIT) are excluded. Saving keeps the rule Disabled until explicitly enabled.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 6.dp, bottom = 14.dp)
@@ -661,7 +661,7 @@ private fun FieldPickerDialog(
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = { Text("Search fields (e.g. score, CVD, TSI, OI)…") },
+                    placeholder = { Text("Search Card fields (e.g. score, CVD, OI, stage)…") },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()

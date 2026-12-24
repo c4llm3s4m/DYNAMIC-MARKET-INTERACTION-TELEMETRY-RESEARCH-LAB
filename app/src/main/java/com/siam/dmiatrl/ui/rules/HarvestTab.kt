@@ -95,7 +95,7 @@ fun HarvestTab(
                 Text(
                     text = "Process-lifetime scope: Capture When and Independent Harvest run while DMIATRL is alive. " +
                         "If Android kills the process, active sessions are marked INTERRUPTED on next startup. " +
-                        "Only verified native telemetry (Cards 1–9, TSI, RIT, OI) is recorded — never Scanner CSV synthesis or RAVV.",
+                        "Only verified Card 1–9 telemetry (scanner.*) is recorded — chart indicators (RAVV/TSI/RIT) and synthetic CSV rows are excluded.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(10.dp)

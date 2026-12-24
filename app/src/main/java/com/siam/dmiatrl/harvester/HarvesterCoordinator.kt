@@ -771,23 +771,11 @@ class HarvesterCoordinator(
         enums.putAll(state.toEnumMap())
         bools.putAll(state.toBooleanMap())
 
-        // Append ONLY TSI & RIT (never RAVV — cosmetic/visual only).
-        val ind = IndicatorTelemetryResolver.resolveAt(
-            symbol = state.symbol,
-            timeframe = state.timeframe,
-            openTimeMs = state.barOpenTimeMs,
-            tsiBar = tsiBar,
-            ritBar = ritBar
-        )
-        nums.putAll(ind.numericValues)
-        enums.putAll(ind.enumValues)
-        bools.putAll(ind.booleanValues)
-
+        // Cards 1–9 + VALT telemetry only (`scanner.*`). Chart indicators (RAVV/TSI/RIT) are excluded.
         val missing = ArrayList<String>()
         if (!state.card3.available) missing.add("Card 3 SMPE")
         if (!state.card6.available) missing.add("Card 6 OI Flow")
-        if (!nums.containsKey("dmiatrl.tsi.tsi")) missing.add("TSI (OI unavailable/warmup)")
-        if (!nums.containsKey("dmiatrl.rit.rawMovePct")) missing.add("RIT")
+        if (!state.card7.available) missing.add("Card 7 Order Flow")
 
         val avail = when {
             nums.isEmpty() && enums.isEmpty() -> TelemetryAvailability.NO_DATA
@@ -807,9 +795,7 @@ class HarvesterCoordinator(
             "scanner.crowdingRiskScore",
             "scanner.tradeabilityScore",
             "scanner.ofDeltaPct",
-            "scanner.oiDeltaPercent",
-            "dmiatrl.tsi.tsi",
-            "dmiatrl.rit.rawMovePct"
+            "scanner.oiDeltaPercent"
         )
 
         /**

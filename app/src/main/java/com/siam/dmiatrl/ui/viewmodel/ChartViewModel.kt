@@ -1367,13 +1367,20 @@ class ChartViewModel(
         val ft = _selectedBarTelemetry.value ?: _fullTelemetry.value
         val conditions = ArrayList<RuleCondition>()
 
-        // Seed verified telemetry only (NEVER RAVV).
-        if (sel != null && sel !is ChartSelection.PriceSelection) {
-            val ind = align?.indicatorSnapshot
-            ind?.getNumeric("dmiatrl.tsi.tsi")?.let { v ->
+        // Rule Studio uses ONLY Card 1–9 + VALT telemetry (`scanner.*`). Chart indicators excluded.
+        if (ft != null && ft.symbol == chrome.selectedSymbol) {
+            val c8 = ft.card8
+            val cardNums = listOf(
+                "scanner.structuralDirectionScore" to c8.structuralDirectionScore.toDouble(),
+                "scanner.tacticalDirectionScore" to c8.tacticalDirectionScore.toDouble(),
+                "scanner.inventoryScore" to c8.inventoryScore.toDouble(),
+                "scanner.crowdingRiskScore" to c8.crowdingRiskScore.toDouble(),
+                "scanner.tradeabilityScore" to c8.tradeabilityScore.toDouble()
+            )
+            for ((fid, v) in cardNums) {
                 conditions.add(
                     RuleCondition(
-                        fieldId = "dmiatrl.tsi.tsi",
+                        fieldId = fid,
                         type = TelemetryFieldType.NUMBER,
                         operator = ConditionOperator.GTE,
                         numericValue = v,
@@ -1381,6 +1388,40 @@ class ChartViewModel(
                     )
                 )
             }
+            if (ft.confirmedStage.isNotBlank()) {
+                conditions.add(
+                    RuleCondition(
+                        fieldId = "scanner.confirmedStage",
+                        type = TelemetryFieldType.ENUM,
+                        operator = ConditionOperator.EQ,
+                        enumValue = ft.confirmedStage,
+                        referenceValueRaw = ft.confirmedStage
+                    )
+                )
+            }
+            if (ft.card6.available && ft.card6.activeRegime.isNotBlank()) {
+                conditions.add(
+                    RuleCondition(
+                        fieldId = "scanner.oiActiveRegime",
+                        type = TelemetryFieldType.ENUM,
+                        operator = ConditionOperator.EQ,
+                        enumValue = ft.card6.activeRegime,
+                        referenceValueRaw = ft.card6.activeRegime
+                    )
+                )
+            }
+            if (ft.card7.available && ft.card7.activeRegime.isNotBlank()) {
+                conditions.add(
+                    RuleCondition(
+                        fieldId = "scanner.ofActiveRegime",
+                        type = TelemetryFieldType.ENUM,
+                        operator = ConditionOperator.EQ,
+                        enumValue = ft.card7.activeRegime,
+                        referenceValueRaw = ft.card7.activeRegime
+                    )
+                )
+            }
+        } else {
             align?.snapshots?.lastOrNull()?.getEnum("scanner.confirmedStage")?.let { stage ->
                 conditions.add(
                     RuleCondition(
@@ -1393,25 +1434,27 @@ class ChartViewModel(
                 )
             }
         }
-        if (conditions.isEmpty() && ft != null && ft.symbol == chrome.selectedSymbol) {
-            conditions.add(
-                RuleCondition(
-                    fieldId = "scanner.structuralDirectionScore",
-                    type = TelemetryFieldType.NUMBER,
-                    operator = ConditionOperator.GTE,
-                    numericValue = ft.card8.structuralDirectionScore.toDouble(),
-                    referenceValueRaw = ft.card8.structuralDirectionScore.toString()
-                )
-            )
+
+        // Compute truthful availability reflecting native Cards 1–9 OR imported Scanner CSV.
+        val resolvedAvailability = when {
+            ft != null && ft.symbol == chrome.selectedSymbol -> {
+                if (ft.card3.available && ft.card6.available && ft.card7.available) {
+                    TelemetryAvailability.AVAILABLE
+                } else {
+                    TelemetryAvailability.PARTIAL
+                }
+            }
+            else -> align?.availability ?: TelemetryAvailability.NO_DATA
         }
 
         val provenance = sel?.let {
             RuleAnchorProvenance.fromSelection(
                 selection = it,
                 observationIds = align?.snapshots?.map { s -> s.observationId } ?: emptyList(),
-                availability = align?.availability ?: TelemetryAvailability.NO_DATA,
+                availability = resolvedAvailability,
                 sourceSummary = when (it) {
-                    is ChartSelection.CandleSelection -> if (it.isClosed) "DMIATRL_HISTORICAL_RECONSTRUCTION" else "DMIATRL_LIVE_CAPTURE"
+                    is ChartSelection.CandleSelection ->
+                        if (it.isClosed) "DMIATRL_HISTORICAL_RECONSTRUCTION (Cards 1-9 causal)" else "DMIATRL_LIVE_CAPTURE (Cards 1-9)"
                     is ChartSelection.RangeSelection -> "RANGE_SELECTION"
                     is ChartSelection.PriceSelection -> "PRICE_ANCHOR"
                 }

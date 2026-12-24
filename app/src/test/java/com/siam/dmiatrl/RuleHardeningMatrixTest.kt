@@ -94,12 +94,12 @@ class RuleHardeningMatrixTest {
                 RuleConditionGroup(
                     conditions = listOf(
                         RuleCondition(
-                            fieldId = "dmiatrl.tsi.tsi",
+                            fieldId = "scanner.tradeabilityScore",
                             type = TelemetryFieldType.NUMBER,
                             operator = ConditionOperator.APPROX_EQ,
                             numericValue = 50.0,
                             matchMode = MatchMode.SIMILARITY,
-                            tolerance = ToleranceSpec(ToleranceMode.ABSOLUTE, 0.0, "%")
+                            tolerance = ToleranceSpec(ToleranceMode.ABSOLUTE, 0.0, "score")
                         )
                     )
                 )
@@ -163,7 +163,7 @@ class RuleHardeningMatrixTest {
         """.trimIndent()
         val decoded = RuleJsonCodec.decodeAndValidate(badRavvJson)
         assertTrue(decoded is RuleJsonCodec.DecodeResult.Error)
-        assertTrue((decoded as RuleJsonCodec.DecodeResult.Error).issues.any { it.message.contains("RAVV") })
+        assertTrue((decoded as RuleJsonCodec.DecodeResult.Error).issues.any { it.message.contains("indicator", ignoreCase = true) })
     }
 
     // 4. RuleSkipTracker & cooldown semantics + collector limit does NOT arm cooldown.

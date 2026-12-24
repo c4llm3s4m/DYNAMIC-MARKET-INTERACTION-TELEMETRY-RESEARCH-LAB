@@ -455,9 +455,7 @@ private fun seedRuleFromHistoryRows(rows: List<UnifiedHistoryRow>): ResearchRule
         "scanner.tacticalDirectionScore",
         "scanner.inventoryScore",
         "scanner.crowdingRiskScore",
-        "scanner.tradeabilityScore",
-        "dmiatrl.tsi.tsi",
-        "dmiatrl.rit.rawMovePct"
+        "scanner.tradeabilityScore"
     )
     for (fid in candidateNums) {
         val v = latest.numericValues[fid]?.takeIf { it.isFinite() } ?: continue

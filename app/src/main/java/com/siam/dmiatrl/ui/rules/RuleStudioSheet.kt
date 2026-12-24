@@ -168,7 +168,7 @@ fun RuleStudioSheet(
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                         )
                         Text(
-                            text = "$currentSymbol · ${currentTimeframe.label} · ${rules.size} rule(s) · RAVV excluded",
+                            text = "$currentSymbol · ${currentTimeframe.label} · ${rules.size} rule(s) · Cards 1–9 only",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

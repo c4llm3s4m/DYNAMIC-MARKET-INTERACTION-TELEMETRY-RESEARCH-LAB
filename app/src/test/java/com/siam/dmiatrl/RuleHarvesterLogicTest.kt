@@ -24,35 +24,37 @@ import org.junit.Test
 class RuleHarvesterLogicTest {
 
     @Test
-    fun ravvFieldsAreStrictlyRejectedFromCatalogValidatorAndEvaluator() {
-        assertTrue(TelemetryFieldCatalog.allFields.none { it.id.startsWith("dmiatrl.ravv.") })
+    fun allChartIndicatorFieldsAreStrictlyRejectedFromCatalogValidatorAndEvaluator() {
+        assertTrue(TelemetryFieldCatalog.allFields.none { it.id.startsWith("dmiatrl.") })
 
-        val badRule = ResearchRule(
-            name = "Illegal RAVV Rule",
-            groups = listOf(
-                RuleConditionGroup(
-                    conditions = listOf(
-                        RuleCondition(
-                            fieldId = "dmiatrl.ravv.adx",
-                            type = TelemetryFieldType.NUMBER,
-                            operator = ConditionOperator.GTE,
-                            numericValue = 25.0
+        for (badField in listOf("dmiatrl.ravv.adx", "dmiatrl.tsi.tsi", "dmiatrl.rit.rawMovePct")) {
+            val badRule = ResearchRule(
+                name = "Illegal Indicator Rule",
+                groups = listOf(
+                    RuleConditionGroup(
+                        conditions = listOf(
+                            RuleCondition(
+                                fieldId = badField,
+                                type = TelemetryFieldType.NUMBER,
+                                operator = ConditionOperator.GTE,
+                                numericValue = 25.0
+                            )
                         )
                     )
                 )
             )
-        )
-        val validation = RuleValidator.validate(badRule)
-        assertFalse(validation.isValid)
-        assertTrue(validation.issues.any { it.message.contains("RAVV", ignoreCase = true) })
+            val validation = RuleValidator.validate(badRule)
+            assertFalse("$badField must be rejected", validation.isValid)
+            assertTrue(validation.issues.any { it.message.contains("indicator", ignoreCase = true) })
 
-        val frame = EvalTelemetryFrame(
-            symbol = "BTCUSDT",
-            timeframeApi = "15m",
-            timestampMs = 1_000_000L,
-            numericValues = mapOf("dmiatrl.ravv.adx" to 50.0)
-        )
-        assertFalse(RuleValidator.evaluateRule(badRule, frame))
+            val frame = EvalTelemetryFrame(
+                symbol = "BTCUSDT",
+                timeframeApi = "15m",
+                timestampMs = 1_000_000L,
+                numericValues = mapOf(badField to 50.0)
+            )
+            assertFalse(RuleValidator.evaluateRule(badRule, frame))
+        }
     }
 
     @Test
@@ -82,10 +84,10 @@ class RuleHarvesterLogicTest {
                         ),
                         RuleCondition(
                             id = "c2",
-                            fieldId = "dmiatrl.tsi.tsi",
+                            fieldId = "scanner.ofDeltaPct",
                             type = TelemetryFieldType.NUMBER,
                             operator = ConditionOperator.APPROX_EQ,
-                            numericValue = 65.0,
+                            numericValue = 25.0,
                             matchMode = MatchMode.SIMILARITY,
                             tolerance = ToleranceSpec(ToleranceMode.ABSOLUTE, 5.0, "%")
                         ),
@@ -180,19 +182,19 @@ class RuleHarvesterLogicTest {
                 RuleConditionGroup(
                     conditions = listOf(
                         RuleCondition(
-                            fieldId = "dmiatrl.tsi.tsi",
+                            fieldId = "scanner.tradeabilityScore",
                             type = TelemetryFieldType.NUMBER,
                             operator = ConditionOperator.APPROX_EQ,
                             numericValue = 50.0,
                             matchMode = MatchMode.SIMILARITY,
-                            tolerance = ToleranceSpec(ToleranceMode.PERCENT, 10.0, "%")
+                            tolerance = ToleranceSpec(ToleranceMode.PERCENT, 10.0, "score")
                         )
                     )
                 )
             )
         )
-        assertTrue(RuleValidator.evaluateRule(simRule, EvalTelemetryFrame("BTCUSDT", "15m", 1L, mapOf("dmiatrl.tsi.tsi" to 54.5))))
-        assertFalse(RuleValidator.evaluateRule(simRule, EvalTelemetryFrame("BTCUSDT", "15m", 1L, mapOf("dmiatrl.tsi.tsi" to 56.0))))
+        assertTrue(RuleValidator.evaluateRule(simRule, EvalTelemetryFrame("BTCUSDT", "15m", 1L, mapOf("scanner.tradeabilityScore" to 54.5))))
+        assertFalse(RuleValidator.evaluateRule(simRule, EvalTelemetryFrame("BTCUSDT", "15m", 1L, mapOf("scanner.tradeabilityScore" to 56.0))))
     }
 
     @Test

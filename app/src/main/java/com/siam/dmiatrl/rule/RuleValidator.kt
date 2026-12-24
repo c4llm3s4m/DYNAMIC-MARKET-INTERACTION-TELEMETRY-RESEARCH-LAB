@@ -34,7 +34,7 @@ data class EvalTelemetryFrame(
  * Strict validator & deterministic evaluator for [ResearchRule].
  *
  * Guarantees:
- * - Strictly rejects `dmiatrl.ravv.*` (RAVV is cosmetic/visual only).
+ * - Strictly rejects all chart indicator fields (`dmiatrl.*`: RAVV, TSI, RIT) — Rule Studio uses Card 1–9 telemetry (`scanner.*`) only.
  * - Missing / null / NaN values ALWAYS evaluate `false` (never coerced to `0.0`).
  * - Empty groups evaluate `false`.
  * - Supports explicit temporal lookback (`lookbackScans`, `DELTA_GTE`, `DELTA_LTE`).
@@ -67,11 +67,11 @@ object RuleValidator {
                 } else if (!seenIds.add(cond.id)) {
                     issues.add(RuleValidationIssue("$path.id", "Duplicate condition id '${cond.id}'"))
                 }
-                if (cond.fieldId.startsWith("dmiatrl.ravv.")) {
+                if (cond.fieldId.startsWith("dmiatrl.")) {
                     issues.add(
                         RuleValidationIssue(
                             "$path.fieldId",
-                            "RAVV fields are cosmetic/visual only and cannot be used in research rules."
+                            "Chart indicator fields (RAVV/TSI/RIT) are excluded from Rule Studio; use Card 1–9 telemetry (scanner.*) only."
                         )
                     )
                     return@forEachIndexed
@@ -245,7 +245,7 @@ object RuleValidator {
         priorHistory: List<EvalTelemetryFrame> = emptyList()
     ): Boolean {
         if (!cond.enabled) return true
-        if (cond.fieldId.startsWith("dmiatrl.ravv.")) return false
+        if (cond.fieldId.startsWith("dmiatrl.")) return false
         return when (cond.type) {
             TelemetryFieldType.NUMBER -> {
                 if (cond.operator == ConditionOperator.DELTA_GTE || cond.operator == ConditionOperator.DELTA_LTE) {

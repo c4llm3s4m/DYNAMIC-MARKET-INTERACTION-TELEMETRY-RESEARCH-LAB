@@ -219,30 +219,10 @@ object TelemetryFieldCatalog {
         unsupported("scanner.dslOnly.CLOSED_5M_OI_20B_PCT", "Closed OI 20b Δ% (5m)", "Absent from ML Harvest CSV v4."),
         unsupported("scanner.dslOnly.PAZ_BLEND_AB", "PAZ Blend A+B", "Live LightGBM output not exported in ML Harvest CSV v4."),
         unsupported("scanner.dslOnly.IS_CLEAN_BULL", "Clean Early Bull Checklist", "Checklist boolean absent from ML Harvest CSV v4."),
-        unsupported("scanner.dslOnly.IS_CLEAN_BEAR", "Clean Early Bear Checklist", "Checklist boolean absent from ML Harvest CSV v4."),
+        unsupported("scanner.dslOnly.IS_CLEAN_BEAR", "Clean Early Bear Checklist", "Checklist boolean absent from ML Harvest CSV v4.")
 
-        // ==================== DMIATRL: TSI V1 (INDICATOR_BAR) ====================
-        // (RAVV is cosmetic/visual only and is intentionally excluded from telemetry/rules.)
-        TelemetryFieldDef("dmiatrl.tsi.tsi", "TSI Final", "DMIATRL · TSI V1", TSI, NUMBER, INDICATOR_BAR, "%", minValue = 0.0, maxValue = 100.0, sliderStep = 1.0, isSliderSuitable = true, methodologyTag = TSI_METHODOLOGY),
-        TelemetryFieldDef("dmiatrl.tsi.tsiRaw", "TSI Raw", "DMIATRL · TSI V1", TSI, NUMBER, INDICATOR_BAR, "%", minValue = 0.0, maxValue = 100.0, sliderStep = 1.0, isSliderSuitable = true, methodologyTag = TSI_METHODOLOGY),
-        TelemetryFieldDef("dmiatrl.tsi.rawMovePct", "TSI Raw Move %", "DMIATRL · TSI V1", TSI, NUMBER, INDICATOR_BAR, "%", methodologyTag = TSI_METHODOLOGY),
-        TelemetryFieldDef("dmiatrl.tsi.rawIntensityYardstick", "TSI Yardstick %", "DMIATRL · TSI V1", TSI, NUMBER, INDICATOR_BAR, "%", methodologyTag = TSI_METHODOLOGY),
-        TelemetryFieldDef("dmiatrl.tsi.volScaleFactor", "TSI Vol Scale", "DMIATRL · TSI V1", TSI, NUMBER, INDICATOR_BAR, "ratio", minValue = 0.0, maxValue = 1.0, sliderStep = 0.05, isSliderSuitable = true, methodologyTag = TSI_METHODOLOGY),
-        TelemetryFieldDef("dmiatrl.tsi.intensityScore", "TSI Intensity Score", "DMIATRL · TSI V1", TSI, NUMBER, INDICATOR_BAR, "pts", minValue = 0.0, maxValue = 100.0, sliderStep = 1.0, isSliderSuitable = true, methodologyTag = TSI_METHODOLOGY),
-        TelemetryFieldDef("dmiatrl.tsi.adx", "TSI ADX", "DMIATRL · TSI V1", TSI, NUMBER, INDICATOR_BAR, "pts", minValue = 0.0, maxValue = 100.0, sliderStep = 1.0, isSliderSuitable = true, methodologyTag = TSI_METHODOLOGY),
-        TelemetryFieldDef("dmiatrl.tsi.atr14", "TSI ATR(14)", "DMIATRL · TSI V1", TSI, NUMBER, INDICATOR_BAR, "quote", methodologyTag = TSI_METHODOLOGY),
-        TelemetryFieldDef("dmiatrl.tsi.vwapScore", "TSI VWAP Score", "DMIATRL · TSI V1", TSI, NUMBER, INDICATOR_BAR, "pts", minValue = 0.0, maxValue = 100.0, sliderStep = 5.0, isSliderSuitable = true, methodologyTag = TSI_METHODOLOGY),
-        TelemetryFieldDef("dmiatrl.tsi.oiDelta", "TSI OI Delta", "DMIATRL · TSI V1", TSI, NUMBER, INDICATOR_BAR, "contracts", methodologyTag = TSI_METHODOLOGY),
-        TelemetryFieldDef("dmiatrl.tsi.retentionScore", "TSI Retention Score", "DMIATRL · TSI V1", TSI, NUMBER, INDICATOR_BAR, "pts", minValue = 0.0, maxValue = 100.0, sliderStep = 1.0, isSliderSuitable = true, methodologyTag = TSI_METHODOLOGY),
-        TelemetryFieldDef("dmiatrl.tsi.status", "TSI Status Tier", "DMIATRL · TSI V1", TSI, ENUM, INDICATOR_BAR, enumValues = TSI_STATUS_LITERALS, methodologyTag = TSI_METHODOLOGY),
-
-        // ==================== DMIATRL: RIT (VALT STYLE) (INDICATOR_BAR) ====================
-        TelemetryFieldDef("dmiatrl.rit.rawMovePct", "RIT Raw Move %", "DMIATRL · RIT (VALT)", RIT, NUMBER, INDICATOR_BAR, "%", methodologyTag = RIT_METHODOLOGY),
-        TelemetryFieldDef("dmiatrl.rit.yardstickSma", "RIT Yardstick SMA %", "DMIATRL · RIT (VALT)", RIT, NUMBER, INDICATOR_BAR, "%", methodologyTag = RIT_METHODOLOGY),
-        TelemetryFieldDef("dmiatrl.rit.isRising", "RIT Intensity Rising", "DMIATRL · RIT (VALT)", RIT, BOOLEAN, INDICATOR_BAR, methodologyTag = RIT_METHODOLOGY),
-        TelemetryFieldDef("dmiatrl.rit.isSpike", "RIT Spike Signal", "DMIATRL · RIT (VALT)", RIT, BOOLEAN, INDICATOR_BAR, methodologyTag = RIT_METHODOLOGY),
-        TelemetryFieldDef("dmiatrl.rit.isDrop", "RIT Drop Signal", "DMIATRL · RIT (VALT)", RIT, BOOLEAN, INDICATOR_BAR, methodologyTag = RIT_METHODOLOGY),
-        TelemetryFieldDef("dmiatrl.rit.signal", "RIT Signal", "DMIATRL · RIT (VALT)", RIT, ENUM, INDICATOR_BAR, enumValues = RIT_SIGNAL_LITERALS, methodologyTag = RIT_METHODOLOGY)
+        // Chart indicators (RAVV, TSI, RIT) are intentionally excluded from Rule Studio & telemetry catalog.
+        // Only Card 1–9 + VALT telemetry (`scanner.*`) belongs in rules and harvester records.
     )
 
     private val byId: Map<String, TelemetryFieldDef> = allFields.associateBy { it.id }
