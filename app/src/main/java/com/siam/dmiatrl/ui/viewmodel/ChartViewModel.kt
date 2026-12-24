@@ -44,6 +44,7 @@ import com.siam.dmiatrl.rule.SavedRuleRecord
 import com.siam.dmiatrl.rule.SqliteRuleStore
 import com.siam.dmiatrl.telemetry.IndicatorBarSnapshot
 import com.siam.dmiatrl.telemetry.IndicatorTelemetryResolver
+import com.siam.dmiatrl.telemetry.ObservationSourceType
 import com.siam.dmiatrl.telemetry.SavedChartSnapshot
 import com.siam.dmiatrl.telemetry.SqliteTelemetryStore
 import com.siam.dmiatrl.telemetry.TelemetryAlignmentResult
@@ -177,6 +178,9 @@ class ChartViewModel(
 
     private val _filterHistoryByChartRange = MutableStateFlow(false)
     val filterHistoryByChartRange: StateFlow<Boolean> = _filterHistoryByChartRange.asStateFlow()
+
+    private val _historyDateFilterDays = MutableStateFlow(0) // 0=All, 1=Today, 7=7d, 30=30d
+    val historyDateFilterDays: StateFlow<Int> = _historyDateFilterDays.asStateFlow()
 
     private val _importProgress = MutableStateFlow(TelemetryImportProgress())
     val importProgress: StateFlow<TelemetryImportProgress> = _importProgress.asStateFlow()
@@ -840,12 +844,12 @@ class ChartViewModel(
             is ChartSelectionValidator.ValidationResult.Valid -> {
                 persistSelection(result.selection)
                 refreshTelemetryAlignment(result.selection)
-                recordSelectionSnapshots(result.selection, showNotice = true)
                 _chromeState.update {
                     it.copy(
                         selection = result.selection,
                         pendingRangeStartMs = null,
-                        isInspectorExpanded = true
+                        isInspectorExpanded = true,
+                        statusNotice = null
                     )
                 }
             }
@@ -911,12 +915,12 @@ class ChartViewModel(
             is ChartSelectionValidator.ValidationResult.Valid -> {
                 persistSelection(result.selection)
                 refreshTelemetryAlignment(result.selection)
-                recordSelectionSnapshots(result.selection, showNotice = true)
                 _chromeState.update {
                     it.copy(
                         selection = result.selection,
                         pendingRangeStartMs = null,
-                        isInspectorExpanded = true
+                        isInspectorExpanded = true,
+                        statusNotice = null
                     )
                 }
             }
@@ -996,43 +1000,56 @@ class ChartViewModel(
         }
     }
 
-    fun recordActiveSelectionSnapshot() {
+    fun saveActiveSelectionObservation() {
         val sel = _chromeState.value.selection ?: return
-        recordSelectionSnapshots(sel, showNotice = true)
-    }
-
-    private fun recordSelectionSnapshots(selection: ChartSelection, showNotice: Boolean) {
         val window = windowState.value
         val nowMs = System.currentTimeMillis()
-        val snapshots = when (selection) {
+        val cov = _oiCoverage.value
+        val oiStatusLabel = if (cov.symbol == window.symbol && cov.timeframe == window.timeframe) {
+            cov.status.label + if (cov.predates30dRetention) " (>30d)" else ""
+        } else {
+            "unavailable"
+        }
+        val oiSrc = if (cov.symbol == window.symbol && cov.timeframe == window.timeframe) cov.source else null
+        val snapshots = when (sel) {
             is ChartSelection.CandleSelection -> {
-                val candle = window.findCandleByOpenTime(selection.openTimeMs) ?: return
+                val candle = window.findCandleByOpenTime(sel.openTimeMs) ?: return
                 listOf(
                     IndicatorTelemetryResolver.buildChartSnapshot(
-                        symbol = selection.symbol,
-                        timeframe = selection.timeframe,
+                        symbol = sel.symbol,
+                        timeframe = sel.timeframe,
                         candle = candle,
                         ravvBar = findRavvBarAt(candle.openTimeMs),
                         tsiBar = findTsiBarAt(candle.openTimeMs),
                         ritBar = findRitBarAt(candle.openTimeMs),
-                        capturedAtMs = nowMs
+                        capturedAtMs = nowMs,
+                        selectionType = "CANDLE",
+                        oiStatusLabel = oiStatusLabel,
+                        oiSource = oiSrc
                     )
                 )
             }
             is ChartSelection.RangeSelection -> {
-                val lo = minOf(selection.startTimestampMs, selection.endTimestampMs)
-                val hi = maxOf(selection.startTimestampMs, selection.endTimestampMs)
+                val lo = minOf(sel.startTimestampMs, sel.endTimestampMs)
+                val hi = maxOf(sel.startTimestampMs, sel.endTimestampMs)
                 window.allCandlesAscending()
                     .filter { it.openTimeMs in lo..hi }
                     .map { candle ->
                         IndicatorTelemetryResolver.buildChartSnapshot(
-                            symbol = selection.symbol,
-                            timeframe = selection.timeframe,
+                            symbol = sel.symbol,
+                            timeframe = sel.timeframe,
                             candle = candle,
                             ravvBar = findRavvBarAt(candle.openTimeMs),
                             tsiBar = findTsiBarAt(candle.openTimeMs),
                             ritBar = findRitBarAt(candle.openTimeMs),
-                            capturedAtMs = nowMs
+                            capturedAtMs = nowMs,
+                            selectionType = "RANGE",
+                            rangeStartMs = lo,
+                            rangeEndMs = hi,
+                            hasGaps = sel.hasGaps,
+                            gapCount = sel.gapCount,
+                            oiStatusLabel = oiStatusLabel,
+                            oiSource = oiSrc
                         )
                     }
             }
@@ -1040,15 +1057,27 @@ class ChartViewModel(
         }
         if (snapshots.isEmpty()) return
         viewModelScope.launch {
-            val saved = telemetryStore.upsertChartSnapshots(snapshots)
+            val (inserted, duplicates) = telemetryStore.insertChartSnapshots(snapshots)
             _totalChartSnapshotCount.value = telemetryStore.countChartSnapshots()
             refreshTelemetryHistoryInternal()
-            if (showNotice) {
-                val label = if (saved == 1) "Recorded chart snapshot into History" else "Recorded $saved chart snapshots into History"
-                _chromeState.update { it.copy(statusNotice = label) }
-                _ruleFeedback.value = label
+            val label = when {
+                inserted == 0 && duplicates > 0 ->
+                    "Observation already saved (no duplicate created)"
+                duplicates > 0 ->
+                    "Saved $inserted new observation(s) ($duplicates already saved)"
+                inserted == 1 ->
+                    "Saved observation (${snapshots.first().sourceType.label})"
+                else ->
+                    "Saved $inserted range observations (${snapshots.first().sourceType.label})"
             }
+            _chromeState.update { it.copy(statusNotice = label) }
+            _ruleFeedback.value = label
         }
+    }
+
+    fun setHistoryDateFilterDays(days: Int) {
+        _historyDateFilterDays.value = days
+        refreshTelemetryHistory()
     }
 
     fun deleteChartSnapshot(snapshotId: String) {
@@ -1068,13 +1097,18 @@ class ChartViewModel(
         val sel = chrome.selection
         val useSymTf = _filterHistoryBySymbolTf.value
         val useRange = _filterHistoryByChartRange.value
-        val startMs = if (useRange) {
+        val dateDays = _historyDateFilterDays.value
+        val dateStartMs = if (dateDays > 0) {
+            System.currentTimeMillis() - (dateDays.toLong() * 86_400_000L)
+        } else null
+        val rangeStartMs = if (useRange) {
             when (sel) {
                 is ChartSelection.RangeSelection -> sel.startTimestampMs
                 is ChartSelection.CandleSelection -> sel.openTimeMs
                 else -> null
             }
         } else null
+        val startMs = listOfNotNull(dateStartMs, rangeStartMs).maxOrNull()
         val endMs = if (useRange) {
             when (sel) {
                 is ChartSelection.RangeSelection -> sel.endTimestampMs
@@ -1140,16 +1174,31 @@ class ChartViewModel(
             val ids = when {
                 scannerSnaps.isNotEmpty() -> scannerSnaps.map { s -> s.observationId }
                 it is ChartSelection.CandleSelection -> listOf(
-                    IndicatorTelemetryResolver.computeChartSnapshotId(it.symbol, it.timeframe, it.openTimeMs)
+                    IndicatorTelemetryResolver.computeChartSnapshotId(
+                        symbol = it.symbol,
+                        timeframe = it.timeframe,
+                        barOpenTimeMs = it.openTimeMs,
+                        sourceType = if (it.isClosed) {
+                            ObservationSourceType.DMIATRL_HISTORICAL_RECONSTRUCTION
+                        } else {
+                            ObservationSourceType.DMIATRL_LIVE_CAPTURE
+                        },
+                        isClosed = it.isClosed
+                    )
                 )
                 else -> emptyList()
             }
+            val srcTag = scannerSnaps.firstOrNull()?.let { ObservationSourceType.SCANNER_IMPORTED_CAPTURE.label }
+                ?: if (it is ChartSelection.CandleSelection && !it.isClosed) {
+                    ObservationSourceType.DMIATRL_LIVE_CAPTURE.label
+                } else {
+                    ObservationSourceType.DMIATRL_HISTORICAL_RECONSTRUCTION.label
+                }
             RuleAnchorProvenance.fromSelection(
                 selection = it,
                 observationIds = ids,
                 availability = al?.availability ?: TelemetryAvailability.NO_DATA,
-                sourceSummary = scannerSnaps.firstOrNull()?.sourceName
-                    ?: if (al?.indicatorSnapshot?.isEmpty == false) SavedChartSnapshot.SOURCE_DMIATRL_CHART else ""
+                sourceSummary = srcTag
             )
         }
         _isEditingExistingRule.value = false

@@ -6,14 +6,38 @@ import com.siam.dmiatrl.indicator.ravv.RavvBarOutput
 import com.siam.dmiatrl.indicator.rit.RawIntensityBarOutput
 import com.siam.dmiatrl.indicator.tsi.TsiBarOutput
 
+import java.security.MessageDigest
+
 /**
  * Extracts verified, strictly namespaced DMIATRL indicator values at a single exact
  * candle `openTimeMs`. Unavailable values are omitted (never coerced to 0).
  */
 object IndicatorTelemetryResolver {
 
-    fun computeChartSnapshotId(symbol: String, timeframe: Timeframe, barOpenTimeMs: Long): String =
-        "${symbol.trim().uppercase()}|${timeframe.apiValue}|$barOpenTimeMs"
+    /**
+     * Deterministic observation identity preserving distinct source classifications,
+     * closed-vs-live state, methodologies, OHLCV, and OI alignment — while deduplicating
+     * repeated saves of the exact same observation.
+     */
+    fun computeChartSnapshotId(
+        symbol: String,
+        timeframe: Timeframe,
+        barOpenTimeMs: Long,
+        sourceType: ObservationSourceType = ObservationSourceType.DMIATRL_HISTORICAL_RECONSTRUCTION,
+        isClosed: Boolean = true,
+        selectionType: String = "CANDLE",
+        methodologyFingerprint: String = "",
+        oiContracts: Double? = null
+    ): String {
+        val raw = "${symbol.trim().uppercase()}|${timeframe.apiValue}|$barOpenTimeMs|" +
+            "${sourceType.name}|$isClosed|$selectionType|$methodologyFingerprint|${oiContracts ?: "NA"}"
+        val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+        return buildString(24) {
+            for (i in 0 until 12) {
+                append(((digest[i].toInt() and 0xFF) or 0x100).toString(16).substring(1))
+            }
+        }
+    }
 
     fun buildChartSnapshot(
         symbol: String,
@@ -22,7 +46,14 @@ object IndicatorTelemetryResolver {
         ravvBar: RavvBarOutput?,
         tsiBar: TsiBarOutput?,
         ritBar: RawIntensityBarOutput?,
-        capturedAtMs: Long = System.currentTimeMillis()
+        capturedAtMs: Long = System.currentTimeMillis(),
+        selectionType: String = "CANDLE",
+        rangeStartMs: Long? = null,
+        rangeEndMs: Long? = null,
+        hasGaps: Boolean = false,
+        gapCount: Int = 0,
+        oiStatusLabel: String? = null,
+        oiSource: String? = null
     ): SavedChartSnapshot {
         val cleanSym = symbol.trim().uppercase()
         val ind = resolveAt(
@@ -33,8 +64,42 @@ object IndicatorTelemetryResolver {
             tsiBar = tsiBar,
             ritBar = ritBar
         )
+        val sourceType = if (candle.isClosed) {
+            ObservationSourceType.DMIATRL_HISTORICAL_RECONSTRUCTION
+        } else {
+            ObservationSourceType.DMIATRL_LIVE_CAPTURE
+        }
+        val oiContracts = tsiBar?.takeIf { it.openTimeMs == candle.openTimeMs }
+            ?.alignedOiContracts?.takeIf { it.isFinite() && it > 0.0 }
+        val oiTs = tsiBar?.takeIf { it.openTimeMs == candle.openTimeMs }?.oiSourceTimestampMs
+
+        val missing = ArrayList<String>()
+        if (!ind.hasValue("dmiatrl.ravv.adx")) missing.add("RAVV ADX")
+        if (!ind.hasValue("dmiatrl.ravv.vwap")) missing.add("RAVV VWAP (inactive/warmup)")
+        if (!ind.hasValue("dmiatrl.tsi.tsi")) missing.add("TSI (OI unavailable/warmup)")
+        if (!ind.hasValue("dmiatrl.rit.rawMovePct")) missing.add("RIT")
+        if (oiContracts == null) missing.add("OI (${oiStatusLabel ?: "unavailable"})")
+
+        val coverage = when {
+            ind.isEmpty && oiContracts == null -> TelemetryAvailability.NO_DATA
+            hasGaps || missing.isNotEmpty() -> TelemetryAvailability.PARTIAL
+            else -> TelemetryAvailability.AVAILABLE
+        }
+        val methodologyFp = ind.methodologyTags.entries
+            .sortedBy { it.key }
+            .joinToString(",") { "${it.key}${it.value}" }
+
         return SavedChartSnapshot(
-            snapshotId = computeChartSnapshotId(cleanSym, timeframe, candle.openTimeMs),
+            snapshotId = computeChartSnapshotId(
+                symbol = cleanSym,
+                timeframe = timeframe,
+                barOpenTimeMs = candle.openTimeMs,
+                sourceType = sourceType,
+                isClosed = candle.isClosed,
+                selectionType = selectionType,
+                methodologyFingerprint = methodologyFp,
+                oiContracts = oiContracts
+            ),
             symbol = cleanSym,
             timeframe = timeframe,
             barOpenTimeMs = candle.openTimeMs,
@@ -46,7 +111,20 @@ object IndicatorTelemetryResolver {
             low = candle.low,
             close = candle.close,
             volume = candle.volume,
-            indicatorSnapshot = ind
+            indicatorSnapshot = ind,
+            sourceTag = sourceType.label,
+            sourceType = sourceType,
+            selectionType = selectionType,
+            rangeStartMs = rangeStartMs,
+            rangeEndMs = rangeEndMs,
+            hasGaps = hasGaps,
+            gapCount = gapCount,
+            oiContracts = oiContracts,
+            oiSourceTimestampMs = oiTs,
+            oiStatusLabel = oiStatusLabel,
+            oiSource = oiSource,
+            missingFields = missing,
+            coverageStatus = coverage
         )
     }
 

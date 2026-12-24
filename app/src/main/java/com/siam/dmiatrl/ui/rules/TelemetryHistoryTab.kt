@@ -49,6 +49,7 @@ import com.siam.dmiatrl.rule.RuleCondition
 import com.siam.dmiatrl.rule.ToleranceMode
 import com.siam.dmiatrl.rule.ToleranceSpec
 import com.siam.dmiatrl.telemetry.ConditionOperator
+import com.siam.dmiatrl.telemetry.ObservationSourceType
 import com.siam.dmiatrl.telemetry.SavedChartSnapshot
 import com.siam.dmiatrl.telemetry.TelemetryAvailability
 import com.siam.dmiatrl.telemetry.TelemetryFieldCatalog
@@ -94,6 +95,7 @@ fun TelemetryHistoryTab(
     activeSelection: ChartSelection?,
     filterByChartRange: Boolean,
     filterBySymbolTf: Boolean,
+    dateFilterDays: Int,
     selectedObsIds: Set<String>,
     importProgress: TelemetryImportProgress,
     lastImportSummary: TelemetryImportSummary?,
@@ -101,9 +103,11 @@ fun TelemetryHistoryTab(
     totalChartSnapshotCount: Int,
     onToggleFilterSymbolTf: () -> Unit,
     onToggleFilterRange: () -> Unit,
+    onSelectDateFilterDays: (Int) -> Unit,
     onTriggerImport: () -> Unit,
     onToggleSelectObs: (String) -> Unit,
     onDeleteChartSnapshot: (String) -> Unit,
+    onSeedRuleFromChartSnapshot: (SavedChartSnapshot) -> Unit,
     onSeedCondition: (RuleCondition, String, String, com.siam.dmiatrl.data.model.Timeframe, Long, Long, TelemetryAvailability, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -141,7 +145,7 @@ fun TelemetryHistoryTab(
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
                 )
                 Text(
-                    text = "Chart taps record DMIATRL_CHART indicators. Import loads Scanner CSV v4 / ZIP.",
+                    text = "Use Save Observation on chart selections. Import loads Scanner CSV v4 / ZIP.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -228,6 +232,13 @@ fun TelemetryHistoryTab(
                 enabled = activeSelection is ChartSelection.RangeSelection || activeSelection is ChartSelection.CandleSelection,
                 label = { Text("Chart Range", style = MaterialTheme.typography.labelSmall) }
             )
+            listOf(0 to "All Dates", 1 to "24h", 7 to "7d", 30 to "30d").forEach { (days, lbl) ->
+                FilterChip(
+                    selected = dateFilterDays == days,
+                    onClick = { onSelectDateFilterDays(days) },
+                    label = { Text(lbl, style = MaterialTheme.typography.labelSmall) }
+                )
+            }
         }
 
         if (selectedObsIds.size > 1) {
@@ -270,6 +281,7 @@ fun TelemetryHistoryTab(
                             onToggleExpand = { inspectingEntryId = if (isInspected) null else entry.entryId },
                             onToggleSelect = { onToggleSelectObs(entry.snap.snapshotId) },
                             onDelete = { onDeleteChartSnapshot(entry.snap.snapshotId) },
+                            onCreateRuleFromSnap = { onSeedRuleFromChartSnapshot(entry.snap) },
                             onSeedField = { def -> seedingChart = def to entry.snap }
                         )
                         is HistoryEntry.Scanner -> ScannerSnapshotCard(
@@ -327,8 +339,8 @@ fun TelemetryHistoryTab(
                     snap.timeframe,
                     snap.barOpenTimeMs,
                     snap.barCloseTimeMs,
-                    if (snap.indicatorSnapshot.isEmpty) TelemetryAvailability.NO_DATA else TelemetryAvailability.AVAILABLE,
-                    SavedChartSnapshot.SOURCE_DMIATRL_CHART
+                    if (snap.indicatorSnapshot.isEmpty) TelemetryAvailability.NO_DATA else snap.coverageStatus,
+                    snap.sourceType.label
                 )
                 seedingChart = null
             },
@@ -345,9 +357,12 @@ private fun ChartSnapshotCard(
     onToggleExpand: () -> Unit,
     onToggleSelect: () -> Unit,
     onDelete: () -> Unit,
+    onCreateRuleFromSnap: () -> Unit,
     onSeedField: (TelemetryFieldDef) -> Unit
 ) {
     val ind = snap.indicatorSnapshot
+    val isLive = snap.sourceType == ObservationSourceType.DMIATRL_LIVE_CAPTURE
+    val srcColor = if (isLive) WarnAmber else MaterialTheme.colorScheme.primary
     Surface(
         color = if (isChecked) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
         else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
@@ -373,43 +388,39 @@ private fun ChartSnapshotCard(
                         modifier = Modifier.size(32.dp)
                     )
                     Column {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        Surface(
+                            color = srcColor.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(4.dp)
                         ) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
-                                shape = RoundedCornerShape(4.dp)
-                            ) {
-                                Text(
-                                    text = "CHART",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                                )
-                            }
                             Text(
-                                text = "${snap.symbol} · ${snap.timeframe.label} · ${FormatUtils.formatTimestampUtc(snap.barOpenTimeMs)}",
-                                style = MaterialTheme.typography.labelMedium.merge(TabularNumStyle).copy(fontWeight = FontWeight.SemiBold)
+                                text = snap.sourceType.label,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = srcColor,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                             )
                         }
                         Text(
-                            text = "C: ${FormatUtils.formatPrice(snap.close, 4)} · ${if (snap.isClosed) "Closed" else "Forming"} · DMIATRL_CHART",
+                            text = "${snap.symbol} · ${snap.timeframe.label} · ${FormatUtils.formatTimestampUtc(snap.barOpenTimeMs)}",
+                            style = MaterialTheme.typography.labelMedium.merge(TabularNumStyle).copy(fontWeight = FontWeight.SemiBold)
+                        )
+                        Text(
+                            text = "${snap.selectionType} · ${if (snap.isClosed) "Closed" else "Forming"} · Saved ${FormatUtils.formatTimestampUtc(snap.capturedAtMs)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
                 IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Default.Delete, contentDescription = "Delete chart snapshot", modifier = Modifier.size(16.dp), tint = BearRed)
+                    Icon(Icons.Default.Delete, contentDescription = "Delete observation", modifier = Modifier.size(16.dp), tint = BearRed)
                 }
             }
 
-            val adx = ind.getNumeric("dmiatrl.ravv.adx")?.let { String.format(Locale.US, "%.1f", it) } ?: "—"
+            val adx = ind.getNumeric("dmiatrl.ravv.adx")?.let { String.format(Locale.US, "%.1f", it) } ?: "N/A"
             val tsi = ind.getNumeric("dmiatrl.tsi.tsi")?.let { String.format(Locale.US, "%.1f%%", it) } ?: "N/A"
-            val rit = ind.getNumeric("dmiatrl.rit.rawMovePct")?.let { String.format(Locale.US, "%.2f%%", it) } ?: "—"
+            val rit = ind.getNumeric("dmiatrl.rit.rawMovePct")?.let { String.format(Locale.US, "%.2f%%", it) } ?: "N/A"
+            val oiTxt = snap.oiContracts?.let { FormatUtils.formatVolume(it) } ?: "N/A"
             Text(
-                text = "RAVV ADX: $adx · TSI: $tsi · RIT: $rit",
+                text = "ADX: $adx · TSI: $tsi · RIT: $rit · OI: $oiTxt",
                 style = MaterialTheme.typography.labelSmall.merge(TabularNumStyle),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 32.dp, top = 2.dp)
@@ -419,11 +430,39 @@ private fun ChartSnapshotCard(
                 Spacer(modifier = Modifier.height(6.dp))
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
                 Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Coverage: ${snap.coverageStatus.label}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (snap.coverageStatus == TelemetryAvailability.AVAILABLE) BullGreen else WarnAmber
+                    )
+                    OutlinedButton(onClick = onCreateRuleFromSnap) {
+                        Text("Create Rule", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                if (snap.missingFields.isNotEmpty()) {
+                    Text(
+                        text = "Missing: ${snap.missingFields.joinToString(", ")}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = WarnAmber
+                    )
+                }
                 Text(
                     text = "O ${snap.open} · H ${snap.high} · L ${snap.low} · C ${snap.close} · V ${snap.volume}",
                     style = MaterialTheme.typography.bodySmall.merge(TabularNumStyle),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (snap.oiContracts != null) {
+                    Text(
+                        text = "OI: ${snap.oiContracts} contracts (${snap.oiSource ?: "Binance"})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 listOf(
                     TelemetryFieldNamespace.RAVV,
                     TelemetryFieldNamespace.TSI,
@@ -508,7 +547,7 @@ private fun ScannerSnapshotCard(
                                 shape = RoundedCornerShape(4.dp)
                             ) {
                                 Text(
-                                    text = "SCANNER",
+                                    text = ObservationSourceType.SCANNER_IMPORTED_CAPTURE.label,
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                     color = BullGreen,
                                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)

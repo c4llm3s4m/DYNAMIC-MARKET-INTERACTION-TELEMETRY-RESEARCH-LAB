@@ -35,6 +35,7 @@ import com.siam.dmiatrl.chart.selection.ChartSelection
 import com.siam.dmiatrl.chart.selection.ObservationDataStatus
 import com.siam.dmiatrl.telemetry.IndicatorBarSnapshot
 import com.siam.dmiatrl.telemetry.TelemetryAvailability
+import com.siam.dmiatrl.telemetry.TelemetrySnapshot
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
@@ -59,6 +60,9 @@ fun ObservationInspector(
     modifier: Modifier = Modifier,
     telemetryAvailability: TelemetryAvailability? = null,
     indicatorSnapshot: IndicatorBarSnapshot? = null,
+    matchingScannerSnapshot: TelemetrySnapshot? = null,
+    alignedOiContracts: Double? = null,
+    oiStatusLabel: String? = null,
     onSaveSnapshot: (() -> Unit)? = null,
     onCreateRule: (() -> Unit)? = null
 ) {
@@ -168,7 +172,7 @@ fun ObservationInspector(
                             is ChartSelection.RangeSelection -> RangeDetails(selection, pricePrecision)
                         }
 
-                        if (indicatorSnapshot != null && !indicatorSnapshot.isEmpty) {
+                        if (selection !is ChartSelection.PriceSelection) {
                             Spacer(modifier = Modifier.height(8.dp))
                             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
                             Spacer(modifier = Modifier.height(6.dp))
@@ -176,19 +180,36 @@ fun ObservationInspector(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                val adx = indicatorSnapshot.getNumeric("dmiatrl.ravv.adx")
-                                    ?.let { String.format(Locale.US, "%.1f", it) } ?: "—"
-                                val vwap = indicatorSnapshot.getNumeric("dmiatrl.ravv.vwap")
-                                    ?.let { FormatUtils.formatPrice(it, pricePrecision) } ?: "—"
-                                val tsi = indicatorSnapshot.getNumeric("dmiatrl.tsi.tsi")
+                                val adx = indicatorSnapshot?.getNumeric("dmiatrl.ravv.adx")
+                                    ?.let { String.format(Locale.US, "%.1f", it) } ?: "N/A"
+                                val vwap = indicatorSnapshot?.getNumeric("dmiatrl.ravv.vwap")
+                                    ?.let { FormatUtils.formatPrice(it, pricePrecision) } ?: "N/A"
+                                val tsi = indicatorSnapshot?.getNumeric("dmiatrl.tsi.tsi")
                                     ?.let { String.format(Locale.US, "%.1f%%", it) } ?: "N/A"
-                                val rit = indicatorSnapshot.getNumeric("dmiatrl.rit.rawMovePct")
-                                    ?.let { String.format(Locale.US, "%.2f%%", it) } ?: "—"
-                                val ritSig = indicatorSnapshot.getEnum("dmiatrl.rit.signal") ?: ""
+                                val rit = indicatorSnapshot?.getNumeric("dmiatrl.rit.rawMovePct")
+                                    ?.let { String.format(Locale.US, "%.2f%%", it) } ?: "N/A"
+                                val ritSig = indicatorSnapshot?.getEnum("dmiatrl.rit.signal") ?: ""
                                 MetricCell("RAVV ADX", adx)
                                 MetricCell("RAVV VWAP", vwap)
                                 MetricCell("TSI", tsi)
                                 MetricCell("RIT", if (ritSig.isNotEmpty() && ritSig != "NORMAL" && ritSig != "N/A") "$rit $ritSig" else rit)
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                val oiText = alignedOiContracts?.let { FormatUtils.formatVolume(it) }
+                                    ?: (oiStatusLabel ?: "N/A")
+                                val scannerText = if (matchingScannerSnapshot != null) {
+                                    val st = matchingScannerSnapshot.getEnum("scanner.confirmedStage") ?: "—"
+                                    val fl = matchingScannerSnapshot.getEnum("scanner.ofActiveRegime") ?: "—"
+                                    "$st · $fl"
+                                } else {
+                                    "NO DATA (not imported)"
+                                }
+                                MetricCell("OI", oiText, valueColor = if (alignedOiContracts != null) MaterialTheme.colorScheme.onSurface else WarnAmber)
+                                MetricCell("Scanner Telemetry", scannerText, valueColor = if (matchingScannerSnapshot != null) BullGreen else MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
 
@@ -209,14 +230,14 @@ fun ObservationInspector(
                                     TelemetryAvailability.NO_DATA -> MaterialTheme.colorScheme.onSurfaceVariant
                                 }
                                 Text(
-                                    text = "Scanner: ${av.label}",
+                                    text = av.label,
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = avColor
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     if (onSaveSnapshot != null && selection !is ChartSelection.PriceSelection) {
                                         OutlinedButton(onClick = onSaveSnapshot) {
-                                            Text("Save Snap", style = MaterialTheme.typography.labelSmall)
+                                            Text("Save Observation", style = MaterialTheme.typography.labelSmall)
                                         }
                                     }
                                     Button(

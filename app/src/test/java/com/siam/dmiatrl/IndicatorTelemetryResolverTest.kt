@@ -99,9 +99,9 @@ class IndicatorTelemetryResolverTest {
     }
 
     @Test
-    fun buildChartSnapshot_capturesOhlcvAndNamespacedIndicators_withStableId() {
+    fun buildChartSnapshot_distinguishesSourceTypes_tracksMissing_andDeduplicatesProperly() {
         val ts = 1_700_000_000_000L
-        val candle = com.siam.dmiatrl.data.model.Candle(
+        val closedCandle = com.siam.dmiatrl.data.model.Candle(
             openTimeMs = ts,
             closeTimeMs = ts + 899_999L,
             open = 100.0,
@@ -111,6 +111,7 @@ class IndicatorTelemetryResolverTest {
             volume = 42.0,
             isClosed = true
         )
+        val liveCandle = closedCandle.copy(isClosed = false)
         val rit = RawIntensityBarOutput(
             openTimeMs = ts,
             isClosed = true,
@@ -120,20 +121,71 @@ class IndicatorTelemetryResolverTest {
             isSpike = true,
             isDrop = false
         )
-        val snap = IndicatorTelemetryResolver.buildChartSnapshot(
+
+        val closedSnap1 = IndicatorTelemetryResolver.buildChartSnapshot(
             symbol = "btcusdt",
             timeframe = Timeframe.M15,
-            candle = candle,
+            candle = closedCandle,
             ravvBar = null,
             tsiBar = null,
             ritBar = rit,
-            capturedAtMs = ts + 5_000L
+            capturedAtMs = ts + 5_000L,
+            oiStatusLabel = "1m unsupported"
         )
-        assertEquals("BTCUSDT|15m|$ts", snap.snapshotId)
-        assertEquals("DMIATRL_CHART", snap.sourceTag)
-        assertEquals(104.0, snap.close, 1e-9)
-        assertEquals(2.1, snap.indicatorSnapshot.getNumeric("dmiatrl.rit.rawMovePct")!!, 1e-9)
-        assertNull(snap.indicatorSnapshot.getNumeric("dmiatrl.tsi.tsi"))
-        assertTrue(snap.isClosed)
+        val closedSnap2 = IndicatorTelemetryResolver.buildChartSnapshot(
+            symbol = "BTCUSDT",
+            timeframe = Timeframe.M15,
+            candle = closedCandle,
+            ravvBar = null,
+            tsiBar = null,
+            ritBar = rit,
+            capturedAtMs = ts + 99_000L,
+            oiStatusLabel = "1m unsupported"
+        )
+        val liveSnap = IndicatorTelemetryResolver.buildChartSnapshot(
+            symbol = "BTCUSDT",
+            timeframe = Timeframe.M15,
+            candle = liveCandle,
+            ravvBar = null,
+            tsiBar = null,
+            ritBar = rit.copy(isClosed = false),
+            capturedAtMs = ts + 10_000L
+        )
+        val rangeSnap = IndicatorTelemetryResolver.buildChartSnapshot(
+            symbol = "BTCUSDT",
+            timeframe = Timeframe.M15,
+            candle = closedCandle,
+            ravvBar = null,
+            tsiBar = null,
+            ritBar = rit,
+            selectionType = "RANGE",
+            rangeStartMs = ts - 900_000L,
+            rangeEndMs = ts,
+            hasGaps = true,
+            gapCount = 1
+        )
+
+        assertEquals(
+            com.siam.dmiatrl.telemetry.ObservationSourceType.DMIATRL_HISTORICAL_RECONSTRUCTION,
+            closedSnap1.sourceType
+        )
+        assertEquals(
+            com.siam.dmiatrl.telemetry.ObservationSourceType.DMIATRL_LIVE_CAPTURE,
+            liveSnap.sourceType
+        )
+        // Repeated saves of the exact same closed observation deduplicate identically
+        assertEquals(closedSnap1.snapshotId, closedSnap2.snapshotId)
+        // Live capture vs closed reconstruction NEVER silently merge
+        assertTrue(closedSnap1.snapshotId != liveSnap.snapshotId)
+        // Range selection preserves gap metadata and separate identity
+        assertTrue(rangeSnap.hasGaps)
+        assertEquals(1, rangeSnap.gapCount)
+        assertTrue(rangeSnap.snapshotId != closedSnap1.snapshotId)
+        // Missing fields explicitly reported, never fabricated
+        assertEquals(com.siam.dmiatrl.telemetry.TelemetryAvailability.PARTIAL, closedSnap1.coverageStatus)
+        assertTrue(closedSnap1.missingFields.any { it.contains("OI") })
+        assertTrue(closedSnap1.missingFields.any { it.contains("TSI") })
+        assertEquals(2.1, closedSnap1.indicatorSnapshot.getNumeric("dmiatrl.rit.rawMovePct")!!, 1e-9)
+        assertNull(closedSnap1.indicatorSnapshot.getNumeric("dmiatrl.tsi.tsi"))
     }
 }

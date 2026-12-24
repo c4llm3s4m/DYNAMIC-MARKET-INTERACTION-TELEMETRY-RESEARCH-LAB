@@ -107,6 +107,7 @@ fun ChartScreen(viewModel: ChartViewModel) {
     val totalChartSnapshotCount by viewModel.totalChartSnapshotCount.collectAsStateWithLifecycle()
     val filterBySymTf by viewModel.filterHistoryBySymbolTf.collectAsStateWithLifecycle()
     val filterByRange by viewModel.filterHistoryByChartRange.collectAsStateWithLifecycle()
+    val historyDateFilterDays by viewModel.historyDateFilterDays.collectAsStateWithLifecycle()
     val importProgress by viewModel.importProgress.collectAsStateWithLifecycle()
     val lastImportSummary by viewModel.lastImportSummary.collectAsStateWithLifecycle()
     val savedRules by viewModel.savedRules.collectAsStateWithLifecycle()
@@ -357,6 +358,11 @@ fun ChartScreen(viewModel: ChartViewModel) {
         )
 
         // 8. Collapsible Observation Inspector
+        val selTsiBar = (chrome.selection as? com.siam.dmiatrl.chart.selection.ChartSelection.CandleSelection)
+            ?.let { viewModel.findTsiBarAt(it.openTimeMs) }
+        val oiStatusLabel = tsiSeries?.let { ts ->
+            ts.oiStatus.label + if (ts.predates30dRetention) " (>30d)" else ""
+        }
         ObservationInspector(
             selection = chrome.selection,
             pricePrecision = precision,
@@ -365,7 +371,10 @@ fun ChartScreen(viewModel: ChartViewModel) {
             onClear = { viewModel.clearSelection() },
             telemetryAvailability = telemetryAlignment?.availability,
             indicatorSnapshot = telemetryAlignment?.indicatorSnapshot,
-            onSaveSnapshot = { viewModel.recordActiveSelectionSnapshot() },
+            matchingScannerSnapshot = telemetryAlignment?.snapshots?.lastOrNull(),
+            alignedOiContracts = selTsiBar?.alignedOiContracts,
+            oiStatusLabel = oiStatusLabel,
+            onSaveSnapshot = { viewModel.saveActiveSelectionObservation() },
             onCreateRule = { viewModel.openRuleStudioForSelection() }
         )
     }
@@ -381,6 +390,7 @@ fun ChartScreen(viewModel: ChartViewModel) {
             chartSnapshots = chartSnapshots,
             filterBySymbolTf = filterBySymTf,
             filterByChartRange = filterByRange,
+            dateFilterDays = historyDateFilterDays,
             importProgress = importProgress,
             lastImportSummary = lastImportSummary,
             totalStoredCount = totalTelemetryCount,
@@ -388,6 +398,7 @@ fun ChartScreen(viewModel: ChartViewModel) {
             feedbackMessage = ruleFeedback,
             onToggleFilterSymbolTf = { viewModel.toggleHistoryFilterSymbolTf() },
             onToggleFilterRange = { viewModel.toggleHistoryFilterRange() },
+            onSelectDateFilterDays = { days -> viewModel.setHistoryDateFilterDays(days) },
             onTriggerImport = { importLauncher.launch(arrayOf("*/*")) },
             onDeleteChartSnapshot = { id -> viewModel.deleteChartSnapshot(id) },
             onSave = { rule, isEdit -> viewModel.saveRule(rule, isEdit) },

@@ -81,6 +81,7 @@ fun RuleStudioSheet(
     chartSnapshots: List<SavedChartSnapshot>,
     filterBySymbolTf: Boolean,
     filterByChartRange: Boolean,
+    dateFilterDays: Int,
     importProgress: TelemetryImportProgress,
     lastImportSummary: TelemetryImportSummary?,
     totalStoredCount: Int,
@@ -88,6 +89,7 @@ fun RuleStudioSheet(
     feedbackMessage: String?,
     onToggleFilterSymbolTf: () -> Unit,
     onToggleFilterRange: () -> Unit,
+    onSelectDateFilterDays: (Int) -> Unit,
     onTriggerImport: () -> Unit,
     onDeleteChartSnapshot: (String) -> Unit,
     onSave: (ResearchRule, Boolean) -> Unit,
@@ -294,6 +296,7 @@ fun RuleStudioSheet(
                         activeSelection = activeSelection,
                         filterByChartRange = filterByChartRange,
                         filterBySymbolTf = filterBySymbolTf,
+                        dateFilterDays = dateFilterDays,
                         selectedObsIds = selectedObsIds,
                         importProgress = importProgress,
                         lastImportSummary = lastImportSummary,
@@ -301,6 +304,7 @@ fun RuleStudioSheet(
                         totalChartSnapshotCount = totalChartSnapshotCount,
                         onToggleFilterSymbolTf = onToggleFilterSymbolTf,
                         onToggleFilterRange = onToggleFilterRange,
+                        onSelectDateFilterDays = onSelectDateFilterDays,
                         onTriggerImport = onTriggerImport,
                         onToggleSelectObs = { obsId ->
                             val currentIds = draft.provenance?.selectedObservationIds.orEmpty()
@@ -321,10 +325,29 @@ fun RuleStudioSheet(
                             draft = draft.copy(provenance = prov)
                         },
                         onDeleteChartSnapshot = onDeleteChartSnapshot,
+                        onSeedRuleFromChartSnapshot = { snap ->
+                            draft = draft.copy(
+                                symbolScope = snap.symbol,
+                                timeframeScope = snap.timeframe,
+                                provenance = RuleAnchorProvenance(
+                                    selectionType = snap.selectionType,
+                                    symbol = snap.symbol,
+                                    timeframe = snap.timeframe,
+                                    anchorStartMs = snap.rangeStartMs ?: snap.barOpenTimeMs,
+                                    anchorEndMs = snap.rangeEndMs ?: snap.barCloseTimeMs,
+                                    anchorPrice = snap.close,
+                                    selectedObservationIds = listOf(snap.snapshotId),
+                                    telemetryAvailability = snap.coverageStatus,
+                                    sourceSummary = snap.sourceType.label
+                                )
+                            )
+                            jsonSyncToken++
+                            selectedTab = RuleStudioTab.VISUAL
+                        },
                         onSeedCondition = { cond, obsId, sym, tf, startMs, endMs, avail, srcName ->
                             val baseIds = (draft.provenance?.selectedObservationIds.orEmpty() + obsId).distinct()
                             val prov = (draft.provenance ?: RuleAnchorProvenance(
-                                selectionType = if (srcName == SavedChartSnapshot.SOURCE_DMIATRL_CHART) "CHART" else "HISTORY",
+                                selectionType = srcName,
                                 symbol = sym,
                                 timeframe = tf,
                                 anchorStartMs = startMs,

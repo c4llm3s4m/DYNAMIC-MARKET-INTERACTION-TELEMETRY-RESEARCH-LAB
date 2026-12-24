@@ -94,15 +94,23 @@ class SqliteTelemetryStore(context: Context) :
         }
     }
 
-    suspend fun upsertChartSnapshots(snapshots: List<SavedChartSnapshot>): Int =
+    /**
+     * Inserts saved chart observations using `INSERT OR IGNORE` so repeated saves of
+     * the exact same observation never duplicate, while distinct capture types or
+     * methodologies remain preserved separately.
+     * Returns `(insertedCount, duplicateCount)`.
+     */
+    suspend fun insertChartSnapshots(snapshots: List<SavedChartSnapshot>): Pair<Int, Int> =
         withContext(Dispatchers.IO) {
-            if (snapshots.isEmpty()) return@withContext 0
+            if (snapshots.isEmpty()) return@withContext 0 to 0
+            var inserted = 0
+            var duplicates = 0
             val db = writableDatabase
             db.beginTransactionNonExclusive()
             try {
                 val stmt = db.compileStatement(
                     """
-                    INSERT OR REPLACE INTO $TABLE_CHART (
+                    INSERT OR IGNORE INTO $TABLE_CHART (
                         snapshot_id, symbol, timeframe, bar_open_time_ms,
                         captured_at_ms, is_closed, payload_json
                     ) VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -118,14 +126,15 @@ class SqliteTelemetryStore(context: Context) :
                     stmt.bindLong(5, snap.capturedAtMs)
                     stmt.bindLong(6, if (snap.isClosed) 1L else 0L)
                     stmt.bindString(7, encoded)
-                    stmt.executeInsert()
+                    val rowId = stmt.executeInsert()
+                    if (rowId == -1L) duplicates++ else inserted++
                 }
                 stmt.close()
                 db.setTransactionSuccessful()
             } finally {
                 db.endTransaction()
             }
-            snapshots.size
+            inserted to duplicates
         }
 
     suspend fun listChartSnapshots(

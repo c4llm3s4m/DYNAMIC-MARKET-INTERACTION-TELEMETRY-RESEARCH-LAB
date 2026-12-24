@@ -185,9 +185,19 @@ data class IndicatorBarSnapshot(
 }
 
 /**
- * Recorded DMIATRL chart-indicator snapshot captured from a user's candle or range selection.
- * Strictly tagged `DMIATRL_CHART` and stored separately from imported PerpRadarScanner CSV rows.
- * Never fabricates Scanner telemetry or missing indicator/OI values.
+ * Explicit provenance classification distinguishing how an observation was obtained.
+ * Historical reconstructions are NEVER treated as contemporaneous live observations.
+ */
+@Serializable
+enum class ObservationSourceType(val label: String) {
+    DMIATRL_HISTORICAL_RECONSTRUCTION("DMIATRL_HISTORICAL_RECONSTRUCTION"),
+    DMIATRL_LIVE_CAPTURE("DMIATRL_LIVE_CAPTURE"),
+    SCANNER_IMPORTED_CAPTURE("SCANNER_IMPORTED_CAPTURE")
+}
+
+/**
+ * Explicitly saved DMIATRL chart observation (candle or range bar) with exact source
+ * classification, OI metadata, methodology identifiers, and missing-field coverage.
  */
 @Serializable
 data class SavedChartSnapshot(
@@ -204,10 +214,32 @@ data class SavedChartSnapshot(
     val close: Double,
     val volume: Double,
     val indicatorSnapshot: IndicatorBarSnapshot,
-    val sourceTag: String = SOURCE_DMIATRL_CHART
+    val sourceTag: String = if (isClosed) {
+        ObservationSourceType.DMIATRL_HISTORICAL_RECONSTRUCTION.label
+    } else {
+        ObservationSourceType.DMIATRL_LIVE_CAPTURE.label
+    },
+    val sourceType: ObservationSourceType = if (isClosed) {
+        ObservationSourceType.DMIATRL_HISTORICAL_RECONSTRUCTION
+    } else {
+        ObservationSourceType.DMIATRL_LIVE_CAPTURE
+    },
+    val selectionType: String = "CANDLE",
+    val rangeStartMs: Long? = null,
+    val rangeEndMs: Long? = null,
+    val hasGaps: Boolean = false,
+    val gapCount: Int = 0,
+    val oiContracts: Double? = null,
+    val oiSourceTimestampMs: Long? = null,
+    val oiStatusLabel: String? = null,
+    val oiSource: String? = null,
+    val missingFields: List<String> = emptyList(),
+    val coverageStatus: TelemetryAvailability = TelemetryAvailability.AVAILABLE
 ) {
     companion object {
-        const val SOURCE_DMIATRL_CHART = "DMIATRL_CHART"
+        const val SOURCE_HISTORICAL_RECONSTRUCTION = "DMIATRL_HISTORICAL_RECONSTRUCTION"
+        const val SOURCE_LIVE_CAPTURE = "DMIATRL_LIVE_CAPTURE"
+        const val SOURCE_SCANNER_IMPORTED = "SCANNER_IMPORTED_CAPTURE"
     }
 }
 
