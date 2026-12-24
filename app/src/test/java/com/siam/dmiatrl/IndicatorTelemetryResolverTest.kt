@@ -97,4 +97,43 @@ class IndicatorTelemetryResolverTest {
         val resolved = IndicatorTelemetryResolver.resolveAt("BTCUSDT", Timeframe.M15, 1_700_000_000_000L, null, null, rit)
         assertTrue(resolved.isEmpty)
     }
+
+    @Test
+    fun buildChartSnapshot_capturesOhlcvAndNamespacedIndicators_withStableId() {
+        val ts = 1_700_000_000_000L
+        val candle = com.siam.dmiatrl.data.model.Candle(
+            openTimeMs = ts,
+            closeTimeMs = ts + 899_999L,
+            open = 100.0,
+            high = 106.0,
+            low = 98.0,
+            close = 104.0,
+            volume = 42.0,
+            isClosed = true
+        )
+        val rit = RawIntensityBarOutput(
+            openTimeMs = ts,
+            isClosed = true,
+            rawMovePct = 2.1,
+            yardstickSma = 1.0,
+            isRising = true,
+            isSpike = true,
+            isDrop = false
+        )
+        val snap = IndicatorTelemetryResolver.buildChartSnapshot(
+            symbol = "btcusdt",
+            timeframe = Timeframe.M15,
+            candle = candle,
+            ravvBar = null,
+            tsiBar = null,
+            ritBar = rit,
+            capturedAtMs = ts + 5_000L
+        )
+        assertEquals("BTCUSDT|15m|$ts", snap.snapshotId)
+        assertEquals("DMIATRL_CHART", snap.sourceTag)
+        assertEquals(104.0, snap.close, 1e-9)
+        assertEquals(2.1, snap.indicatorSnapshot.getNumeric("dmiatrl.rit.rawMovePct")!!, 1e-9)
+        assertNull(snap.indicatorSnapshot.getNumeric("dmiatrl.tsi.tsi"))
+        assertTrue(snap.isClosed)
+    }
 }

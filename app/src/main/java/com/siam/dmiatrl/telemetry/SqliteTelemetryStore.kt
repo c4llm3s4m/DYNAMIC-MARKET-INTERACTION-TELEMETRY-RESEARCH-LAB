@@ -25,9 +25,11 @@ class SqliteTelemetryStore(context: Context) :
 
     companion object {
         private const val DB_NAME = "dmiatrl_telemetry.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
         private const val TABLE = "telemetry_snapshots"
         private const val IDX_LOOKUP = "idx_telemetry_sym_tf_open_cap"
+        private const val TABLE_CHART = "chart_indicator_snapshots"
+        private const val IDX_CHART_LOOKUP = "idx_chart_snap_sym_tf_open"
         const val STALE_CAPTURE_LAG_MS = 10L * 60_000L
     }
 
@@ -60,12 +62,128 @@ class SqliteTelemetryStore(context: Context) :
             ON $TABLE (symbol, timeframe, bar_open_time_ms, captured_at_ms)
             """.trimIndent()
         )
+        createChartSnapshotTable(db)
+    }
+
+    private fun createChartSnapshotTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_CHART (
+                snapshot_id TEXT NOT NULL PRIMARY KEY,
+                symbol TEXT NOT NULL,
+                timeframe TEXT NOT NULL,
+                bar_open_time_ms INTEGER NOT NULL,
+                captured_at_ms INTEGER NOT NULL,
+                is_closed INTEGER NOT NULL,
+                payload_json TEXT NOT NULL
+            ) WITHOUT ROWID
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE INDEX IF NOT EXISTS $IDX_CHART_LOOKUP
+            ON $TABLE_CHART (symbol, timeframe, bar_open_time_ms)
+            """.trimIndent()
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        db.execSQL("DROP INDEX IF EXISTS $IDX_LOOKUP")
-        db.execSQL("DROP TABLE IF EXISTS $TABLE")
-        onCreate(db)
+        // Non-destructive additive migration preserves existing imported Scanner rows.
+        if (oldVersion < 2) {
+            createChartSnapshotTable(db)
+        }
+    }
+
+    suspend fun upsertChartSnapshots(snapshots: List<SavedChartSnapshot>): Int =
+        withContext(Dispatchers.IO) {
+            if (snapshots.isEmpty()) return@withContext 0
+            val db = writableDatabase
+            db.beginTransactionNonExclusive()
+            try {
+                val stmt = db.compileStatement(
+                    """
+                    INSERT OR REPLACE INTO $TABLE_CHART (
+                        snapshot_id, symbol, timeframe, bar_open_time_ms,
+                        captured_at_ms, is_closed, payload_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """.trimIndent()
+                )
+                for (snap in snapshots) {
+                    val encoded = json.encodeToString(snap)
+                    stmt.clearBindings()
+                    stmt.bindString(1, snap.snapshotId)
+                    stmt.bindString(2, snap.symbol)
+                    stmt.bindString(3, snap.timeframe.apiValue)
+                    stmt.bindLong(4, snap.barOpenTimeMs)
+                    stmt.bindLong(5, snap.capturedAtMs)
+                    stmt.bindLong(6, if (snap.isClosed) 1L else 0L)
+                    stmt.bindString(7, encoded)
+                    stmt.executeInsert()
+                }
+                stmt.close()
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+            snapshots.size
+        }
+
+    suspend fun listChartSnapshots(
+        symbol: String? = null,
+        timeframe: Timeframe? = null,
+        startOpenMs: Long? = null,
+        endOpenMs: Long? = null,
+        limit: Int = 300
+    ): List<SavedChartSnapshot> = withContext(Dispatchers.IO) {
+        val clauses = ArrayList<String>(4)
+        val args = ArrayList<String>(5)
+        if (!symbol.isNullOrBlank()) {
+            clauses.add("symbol = ?")
+            args.add(symbol.trim().uppercase())
+        }
+        if (timeframe != null) {
+            clauses.add("timeframe = ?")
+            args.add(timeframe.apiValue)
+        }
+        if (startOpenMs != null) {
+            clauses.add("bar_open_time_ms >= ?")
+            args.add(startOpenMs.toString())
+        }
+        if (endOpenMs != null) {
+            clauses.add("bar_open_time_ms <= ?")
+            args.add(endOpenMs.toString())
+        }
+        val where = if (clauses.isEmpty()) "" else "WHERE " + clauses.joinToString(" AND ")
+        val safeLimit = limit.coerceIn(1, 2_000)
+        args.add(safeLimit.toString())
+
+        val rows = ArrayList<SavedChartSnapshot>()
+        readableDatabase.rawQuery(
+            """
+            SELECT payload_json FROM $TABLE_CHART
+            $where
+            ORDER BY bar_open_time_ms DESC, captured_at_ms DESC
+            LIMIT ?
+            """.trimIndent(),
+            args.toTypedArray()
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                runCatching { json.decodeFromString<SavedChartSnapshot>(cursor.getString(0)) }
+                    .getOrNull()?.let(rows::add)
+            }
+        }
+        rows.reverse()
+        rows
+    }
+
+    suspend fun countChartSnapshots(): Int = withContext(Dispatchers.IO) {
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM $TABLE_CHART", null).use { c ->
+            if (c.moveToFirst()) c.getInt(0) else 0
+        }
+    }
+
+    suspend fun deleteChartSnapshot(snapshotId: String): Boolean = withContext(Dispatchers.IO) {
+        writableDatabase.delete(TABLE_CHART, "snapshot_id = ?", arrayOf(snapshotId)) > 0
     }
 
     /**

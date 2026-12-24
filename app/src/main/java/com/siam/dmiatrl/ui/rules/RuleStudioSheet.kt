@@ -51,6 +51,7 @@ import com.siam.dmiatrl.rule.RuleAnchorProvenance
 import com.siam.dmiatrl.rule.RuleDirection
 import com.siam.dmiatrl.rule.RuleJsonCodec
 import com.siam.dmiatrl.rule.SavedRuleRecord
+import com.siam.dmiatrl.telemetry.SavedChartSnapshot
 import com.siam.dmiatrl.telemetry.TelemetryAlignmentResult
 import com.siam.dmiatrl.telemetry.TelemetryAvailability
 import com.siam.dmiatrl.telemetry.TelemetryImportProgress
@@ -77,15 +78,18 @@ fun RuleStudioSheet(
     activeSelection: ChartSelection?,
     alignment: TelemetryAlignmentResult?,
     history: List<TelemetrySnapshot>,
+    chartSnapshots: List<SavedChartSnapshot>,
     filterBySymbolTf: Boolean,
     filterByChartRange: Boolean,
     importProgress: TelemetryImportProgress,
     lastImportSummary: TelemetryImportSummary?,
     totalStoredCount: Int,
+    totalChartSnapshotCount: Int,
     feedbackMessage: String?,
     onToggleFilterSymbolTf: () -> Unit,
     onToggleFilterRange: () -> Unit,
     onTriggerImport: () -> Unit,
+    onDeleteChartSnapshot: (String) -> Unit,
     onSave: (ResearchRule, Boolean) -> Unit,
     onDuplicate: (String) -> Unit,
     onDelete: (String) -> Unit,
@@ -286,6 +290,7 @@ fun RuleStudioSheet(
                     )
                     RuleStudioTab.HISTORY -> TelemetryHistoryTab(
                         history = history,
+                        chartSnapshots = chartSnapshots,
                         activeSelection = activeSelection,
                         filterByChartRange = filterByChartRange,
                         filterBySymbolTf = filterBySymbolTf,
@@ -293,6 +298,7 @@ fun RuleStudioSheet(
                         importProgress = importProgress,
                         lastImportSummary = lastImportSummary,
                         totalStoredCount = totalStoredCount,
+                        totalChartSnapshotCount = totalChartSnapshotCount,
                         onToggleFilterSymbolTf = onToggleFilterSymbolTf,
                         onToggleFilterRange = onToggleFilterRange,
                         onTriggerImport = onTriggerImport,
@@ -314,17 +320,18 @@ fun RuleStudioSheet(
                             )).copy(selectedObservationIds = nextIds)
                             draft = draft.copy(provenance = prov)
                         },
-                        onSeedCondition = { cond, snap ->
-                            val baseIds = (draft.provenance?.selectedObservationIds.orEmpty() + snap.observationId).distinct()
+                        onDeleteChartSnapshot = onDeleteChartSnapshot,
+                        onSeedCondition = { cond, obsId, sym, tf, startMs, endMs, avail, srcName ->
+                            val baseIds = (draft.provenance?.selectedObservationIds.orEmpty() + obsId).distinct()
                             val prov = (draft.provenance ?: RuleAnchorProvenance(
-                                selectionType = "HISTORY",
-                                symbol = snap.symbol,
-                                timeframe = snap.timeframe,
-                                anchorStartMs = snap.barOpenTimeMs,
-                                anchorEndMs = snap.barCloseTimeMs,
+                                selectionType = if (srcName == SavedChartSnapshot.SOURCE_DMIATRL_CHART) "CHART" else "HISTORY",
+                                symbol = sym,
+                                timeframe = tf,
+                                anchorStartMs = startMs,
+                                anchorEndMs = endMs,
                                 selectedObservationIds = baseIds,
-                                telemetryAvailability = snap.availability,
-                                sourceSummary = snap.sourceName
+                                telemetryAvailability = avail,
+                                sourceSummary = srcName
                             )).copy(selectedObservationIds = baseIds)
                             val updatedGroups = if (draft.groups.isEmpty()) {
                                 listOf(com.siam.dmiatrl.rule.RuleConditionGroup(conditions = listOf(cond)))
@@ -334,8 +341,8 @@ fun RuleStudioSheet(
                                 }
                             }
                             draft = draft.copy(
-                                symbolScope = draft.symbolScope ?: snap.symbol,
-                                timeframeScope = draft.timeframeScope ?: snap.timeframe,
+                                symbolScope = draft.symbolScope ?: sym,
+                                timeframeScope = draft.timeframeScope ?: tf,
                                 groups = updatedGroups,
                                 provenance = prov
                             )

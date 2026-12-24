@@ -1,5 +1,6 @@
 package com.siam.dmiatrl.telemetry
 
+import com.siam.dmiatrl.data.model.Candle
 import com.siam.dmiatrl.data.model.Timeframe
 import com.siam.dmiatrl.indicator.ravv.RavvBarOutput
 import com.siam.dmiatrl.indicator.rit.RawIntensityBarOutput
@@ -10,6 +11,44 @@ import com.siam.dmiatrl.indicator.tsi.TsiBarOutput
  * candle `openTimeMs`. Unavailable values are omitted (never coerced to 0).
  */
 object IndicatorTelemetryResolver {
+
+    fun computeChartSnapshotId(symbol: String, timeframe: Timeframe, barOpenTimeMs: Long): String =
+        "${symbol.trim().uppercase()}|${timeframe.apiValue}|$barOpenTimeMs"
+
+    fun buildChartSnapshot(
+        symbol: String,
+        timeframe: Timeframe,
+        candle: Candle,
+        ravvBar: RavvBarOutput?,
+        tsiBar: TsiBarOutput?,
+        ritBar: RawIntensityBarOutput?,
+        capturedAtMs: Long = System.currentTimeMillis()
+    ): SavedChartSnapshot {
+        val cleanSym = symbol.trim().uppercase()
+        val ind = resolveAt(
+            symbol = cleanSym,
+            timeframe = timeframe,
+            openTimeMs = candle.openTimeMs,
+            ravvBar = ravvBar,
+            tsiBar = tsiBar,
+            ritBar = ritBar
+        )
+        return SavedChartSnapshot(
+            snapshotId = computeChartSnapshotId(cleanSym, timeframe, candle.openTimeMs),
+            symbol = cleanSym,
+            timeframe = timeframe,
+            barOpenTimeMs = candle.openTimeMs,
+            barCloseTimeMs = candle.closeTimeMs,
+            capturedAtMs = capturedAtMs,
+            isClosed = candle.isClosed,
+            open = candle.open,
+            high = candle.high,
+            low = candle.low,
+            close = candle.close,
+            volume = candle.volume,
+            indicatorSnapshot = ind
+        )
+    }
 
     fun resolveAt(
         symbol: String,

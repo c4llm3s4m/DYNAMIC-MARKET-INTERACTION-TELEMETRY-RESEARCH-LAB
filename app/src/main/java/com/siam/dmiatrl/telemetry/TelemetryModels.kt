@@ -163,6 +163,52 @@ data class IndicatorBarSnapshot(
 ) {
     val isEmpty: Boolean
         get() = numericValues.isEmpty() && enumValues.isEmpty() && booleanValues.isEmpty()
+
+    fun getNumeric(fieldId: String): Double? =
+        numericValues[fieldId]?.takeIf { it.isFinite() }
+
+    fun getEnum(fieldId: String): String? = enumValues[fieldId]
+
+    fun getBoolean(fieldId: String): Boolean? = booleanValues[fieldId]
+
+    fun hasValue(fieldId: String): Boolean =
+        numericValues.containsKey(fieldId) ||
+            enumValues.containsKey(fieldId) ||
+            booleanValues.containsKey(fieldId)
+
+    fun displayValue(fieldId: String): String? = when {
+        numericValues.containsKey(fieldId) -> numericValues[fieldId]?.toString()
+        enumValues.containsKey(fieldId) -> enumValues[fieldId]
+        booleanValues.containsKey(fieldId) -> booleanValues[fieldId]?.toString()
+        else -> null
+    }
+}
+
+/**
+ * Recorded DMIATRL chart-indicator snapshot captured from a user's candle or range selection.
+ * Strictly tagged `DMIATRL_CHART` and stored separately from imported PerpRadarScanner CSV rows.
+ * Never fabricates Scanner telemetry or missing indicator/OI values.
+ */
+@Serializable
+data class SavedChartSnapshot(
+    val snapshotId: String,
+    val symbol: String,
+    val timeframe: Timeframe,
+    val barOpenTimeMs: Long,
+    val barCloseTimeMs: Long,
+    val capturedAtMs: Long,
+    val isClosed: Boolean,
+    val open: Double,
+    val high: Double,
+    val low: Double,
+    val close: Double,
+    val volume: Double,
+    val indicatorSnapshot: IndicatorBarSnapshot,
+    val sourceTag: String = SOURCE_DMIATRL_CHART
+) {
+    companion object {
+        const val SOURCE_DMIATRL_CHART = "DMIATRL_CHART"
+    }
 }
 
 /**

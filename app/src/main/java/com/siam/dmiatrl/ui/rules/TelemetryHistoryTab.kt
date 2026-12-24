@@ -2,6 +2,7 @@ package com.siam.dmiatrl.ui.rules
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,13 +14,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -43,9 +49,11 @@ import com.siam.dmiatrl.rule.RuleCondition
 import com.siam.dmiatrl.rule.ToleranceMode
 import com.siam.dmiatrl.rule.ToleranceSpec
 import com.siam.dmiatrl.telemetry.ConditionOperator
+import com.siam.dmiatrl.telemetry.SavedChartSnapshot
 import com.siam.dmiatrl.telemetry.TelemetryAvailability
 import com.siam.dmiatrl.telemetry.TelemetryFieldCatalog
 import com.siam.dmiatrl.telemetry.TelemetryFieldDef
+import com.siam.dmiatrl.telemetry.TelemetryFieldNamespace
 import com.siam.dmiatrl.telemetry.TelemetryFieldTiming
 import com.siam.dmiatrl.telemetry.TelemetryFieldType
 import com.siam.dmiatrl.telemetry.TelemetryImportProgress
@@ -56,10 +64,33 @@ import com.siam.dmiatrl.ui.theme.BullGreen
 import com.siam.dmiatrl.ui.theme.TabularNumStyle
 import com.siam.dmiatrl.ui.theme.WarnAmber
 import com.siam.dmiatrl.ui.utils.FormatUtils
+import java.util.Locale
+
+private enum class HistorySourceFilter(val label: String) {
+    ALL("All"),
+    CHART("Chart"),
+    SCANNER("Scanner")
+}
+
+private sealed interface HistoryEntry {
+    val sortKeyMs: Long
+    val entryId: String
+
+    data class Chart(val snap: SavedChartSnapshot) : HistoryEntry {
+        override val sortKeyMs: Long = snap.barOpenTimeMs
+        override val entryId: String = "chart:${snap.snapshotId}"
+    }
+
+    data class Scanner(val snap: TelemetrySnapshot) : HistoryEntry {
+        override val sortKeyMs: Long = snap.barOpenTimeMs
+        override val entryId: String = "scanner:${snap.observationId}"
+    }
+}
 
 @Composable
 fun TelemetryHistoryTab(
     history: List<TelemetrySnapshot>,
+    chartSnapshots: List<SavedChartSnapshot>,
     activeSelection: ChartSelection?,
     filterByChartRange: Boolean,
     filterBySymbolTf: Boolean,
@@ -67,15 +98,30 @@ fun TelemetryHistoryTab(
     importProgress: TelemetryImportProgress,
     lastImportSummary: TelemetryImportSummary?,
     totalStoredCount: Int,
+    totalChartSnapshotCount: Int,
     onToggleFilterSymbolTf: () -> Unit,
     onToggleFilterRange: () -> Unit,
     onTriggerImport: () -> Unit,
     onToggleSelectObs: (String) -> Unit,
-    onSeedCondition: (RuleCondition, TelemetrySnapshot) -> Unit,
+    onDeleteChartSnapshot: (String) -> Unit,
+    onSeedCondition: (RuleCondition, String, String, com.siam.dmiatrl.data.model.Timeframe, Long, Long, TelemetryAvailability, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var inspectingSnapshot by remember { mutableStateOf<TelemetrySnapshot?>(null) }
-    var seedingPair by remember { mutableStateOf<Pair<TelemetryFieldDef, TelemetrySnapshot>?>(null) }
+    var sourceFilter by remember { mutableStateOf(HistorySourceFilter.ALL) }
+    var inspectingEntryId by remember { mutableStateOf<String?>(null) }
+    var seedingScanner by remember { mutableStateOf<Pair<TelemetryFieldDef, TelemetrySnapshot>?>(null) }
+    var seedingChart by remember { mutableStateOf<Pair<TelemetryFieldDef, SavedChartSnapshot>?>(null) }
+
+    val entries = remember(history, chartSnapshots, sourceFilter) {
+        val list = ArrayList<HistoryEntry>(history.size + chartSnapshots.size)
+        if (sourceFilter != HistorySourceFilter.SCANNER) {
+            chartSnapshots.forEach { list.add(HistoryEntry.Chart(it)) }
+        }
+        if (sourceFilter != HistorySourceFilter.CHART) {
+            history.forEach { list.add(HistoryEntry.Scanner(it)) }
+        }
+        list.sortedByDescending { it.sortKeyMs }
+    }
 
     Column(
         modifier = modifier
@@ -83,7 +129,7 @@ fun TelemetryHistoryTab(
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Import controls
+        // Header & Scanner CSV/ZIP Import
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -91,11 +137,11 @@ fun TelemetryHistoryTab(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Imported Telemetry ($totalStoredCount stored)",
+                    text = "History: $totalChartSnapshotCount chart · $totalStoredCount scanner",
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
                 )
                 Text(
-                    text = "Read-only Scanner ML Harvest CSV v4 / ZIP (bars_*.csv).",
+                    text = "Chart taps record DMIATRL_CHART indicators. Import loads Scanner CSV v4 / ZIP.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -140,7 +186,7 @@ fun TelemetryHistoryTab(
                     }
                     if (s.skippedEntries.isNotEmpty()) {
                         Text(
-                            text = "Skipped sidecars/entries: ${s.skippedEntries.take(4).joinToString(", ")}${if (s.skippedEntries.size > 4) "…" else ""}",
+                            text = "Skipped sidecars: ${s.skippedEntries.take(4).joinToString(", ")}${if (s.skippedEntries.size > 4) "…" else ""}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -156,12 +202,21 @@ fun TelemetryHistoryTab(
             }
         }
 
-        // Filter row
+        // Source + Scope Filters
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            HistorySourceFilter.entries.forEach { src ->
+                FilterChip(
+                    selected = sourceFilter == src,
+                    onClick = { sourceFilter = src },
+                    label = { Text(src.label, style = MaterialTheme.typography.labelSmall) }
+                )
+            }
             FilterChip(
                 selected = filterBySymbolTf,
                 onClick = onToggleFilterSymbolTf,
@@ -171,7 +226,7 @@ fun TelemetryHistoryTab(
                 selected = filterByChartRange,
                 onClick = onToggleFilterRange,
                 enabled = activeSelection is ChartSelection.RangeSelection || activeSelection is ChartSelection.CandleSelection,
-                label = { Text("Chart Selection", style = MaterialTheme.typography.labelSmall) }
+                label = { Text("Chart Range", style = MaterialTheme.typography.labelSmall) }
             )
         }
 
@@ -183,14 +238,18 @@ fun TelemetryHistoryTab(
             )
         }
 
-        if (history.isEmpty()) {
+        if (entries.isEmpty()) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
                 shape = RoundedCornerShape(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "NO DATA — Import a PerpRadarScanner ML Harvest CSV or ZIP archive to inspect historical telemetry and seed conditions. DMIATRL never synthesizes Scanner telemetry.",
+                    text = when (sourceFilter) {
+                        HistorySourceFilter.CHART -> "No recorded chart snapshots match the filter. Tap any candle or range on the chart to record OHLCV + RAVV/TSI/RIT values."
+                        HistorySourceFilter.SCANNER -> "NO DATA — Import a PerpRadarScanner ML Harvest CSV v4 or ZIP archive. DMIATRL never synthesizes Scanner telemetry."
+                        HistorySourceFilter.ALL -> "No snapshots yet. Tap any candle or range on the chart to record DMIATRL indicator values, or import a Scanner CSV/ZIP."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(14.dp)
@@ -201,109 +260,201 @@ fun TelemetryHistoryTab(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                items(history, key = { it.observationId }) { snap ->
-                    val isChecked = snap.observationId in selectedObsIds
-                    val isInspected = inspectingSnapshot?.observationId == snap.observationId
-                    Surface(
-                        color = if (isChecked) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(
-                            1.dp,
-                            if (isChecked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { inspectingSnapshot = if (isInspected) null else snap }
-                    ) {
-                        Column(modifier = Modifier.padding(8.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.fillMaxWidth()
+                items(entries, key = { it.entryId }) { entry ->
+                    val isInspected = inspectingEntryId == entry.entryId
+                    when (entry) {
+                        is HistoryEntry.Chart -> ChartSnapshotCard(
+                            snap = entry.snap,
+                            isChecked = entry.snap.snapshotId in selectedObsIds,
+                            isInspected = isInspected,
+                            onToggleExpand = { inspectingEntryId = if (isInspected) null else entry.entryId },
+                            onToggleSelect = { onToggleSelectObs(entry.snap.snapshotId) },
+                            onDelete = { onDeleteChartSnapshot(entry.snap.snapshotId) },
+                            onSeedField = { def -> seedingChart = def to entry.snap }
+                        )
+                        is HistoryEntry.Scanner -> ScannerSnapshotCard(
+                            snap = entry.snap,
+                            isChecked = entry.snap.observationId in selectedObsIds,
+                            isInspected = isInspected,
+                            onToggleExpand = { inspectingEntryId = if (isInspected) null else entry.entryId },
+                            onToggleSelect = { onToggleSelectObs(entry.snap.observationId) },
+                            onSeedField = { def -> seedingScanner = def to entry.snap }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    seedingScanner?.let { (field, snap) ->
+        val rawVal = snap.displayValue(field.id) ?: ""
+        SeedConditionDialog(
+            field = field,
+            rawVal = rawVal,
+            numericVal = snap.getNumeric(field.id),
+            enumVal = snap.getEnum(field.id),
+            boolVal = snap.getBoolean(field.id),
+            onAdd = { cond ->
+                onSeedCondition(
+                    cond,
+                    snap.observationId,
+                    snap.symbol,
+                    snap.timeframe,
+                    snap.barOpenTimeMs,
+                    snap.barCloseTimeMs,
+                    snap.availability,
+                    snap.sourceName
+                )
+                seedingScanner = null
+            },
+            onDismiss = { seedingScanner = null }
+        )
+    }
+
+    seedingChart?.let { (field, snap) ->
+        val rawVal = snap.indicatorSnapshot.displayValue(field.id) ?: ""
+        SeedConditionDialog(
+            field = field,
+            rawVal = rawVal,
+            numericVal = snap.indicatorSnapshot.getNumeric(field.id),
+            enumVal = snap.indicatorSnapshot.getEnum(field.id),
+            boolVal = snap.indicatorSnapshot.getBoolean(field.id),
+            onAdd = { cond ->
+                onSeedCondition(
+                    cond,
+                    snap.snapshotId,
+                    snap.symbol,
+                    snap.timeframe,
+                    snap.barOpenTimeMs,
+                    snap.barCloseTimeMs,
+                    if (snap.indicatorSnapshot.isEmpty) TelemetryAvailability.NO_DATA else TelemetryAvailability.AVAILABLE,
+                    SavedChartSnapshot.SOURCE_DMIATRL_CHART
+                )
+                seedingChart = null
+            },
+            onDismiss = { seedingChart = null }
+        )
+    }
+}
+
+@Composable
+private fun ChartSnapshotCard(
+    snap: SavedChartSnapshot,
+    isChecked: Boolean,
+    isInspected: Boolean,
+    onToggleExpand: () -> Unit,
+    onToggleSelect: () -> Unit,
+    onDelete: () -> Unit,
+    onSeedField: (TelemetryFieldDef) -> Unit
+) {
+    val ind = snap.indicatorSnapshot
+    Surface(
+        color = if (isChecked) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(
+            1.dp,
+            if (isChecked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onToggleExpand() }
+    ) {
+        Column(modifier = Modifier.padding(8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Checkbox(
+                        checked = isChecked,
+                        onCheckedChange = { onToggleSelect() },
+                        modifier = Modifier.size(32.dp)
+                    )
+                    Column {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                                shape = RoundedCornerShape(4.dp)
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                    Checkbox(
-                                        checked = isChecked,
-                                        onCheckedChange = { onToggleSelectObs(snap.observationId) },
-                                        modifier = Modifier.size(32.dp)
-                                    )
-                                    Column {
-                                        Text(
-                                            text = "${snap.symbol} · ${snap.timeframe.label} · ${FormatUtils.formatTimestampUtc(snap.barOpenTimeMs)}",
-                                            style = MaterialTheme.typography.labelMedium.merge(TabularNumStyle).copy(fontWeight = FontWeight.SemiBold)
-                                        )
-                                        Text(
-                                            text = "Captured ${FormatUtils.formatTimestampUtc(snap.capturedAtMs)} (lag ${snap.captureLagMs / 1000L}s) · v${snap.schemaVersion}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
                                 Text(
-                                    text = snap.availability.label,
+                                    text = "CHART",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = when (snap.availability) {
-                                        TelemetryAvailability.AVAILABLE -> BullGreen
-                                        TelemetryAvailability.PARTIAL -> WarnAmber
-                                        TelemetryAvailability.STALE -> WarnAmber
-                                        TelemetryAvailability.NO_DATA -> BearRed
-                                    }
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                                 )
                             }
-
-                            val stage = snap.getEnum("scanner.confirmedStage") ?: "—"
-                            val flow = snap.getEnum("scanner.ofActiveRegime") ?: "—"
-                            val sScore = snap.getNumeric("scanner.structuralDirectionScore")?.toInt()?.toString() ?: "—"
-                            val tScore = snap.getNumeric("scanner.tacticalDirectionScore")?.toInt()?.toString() ?: "—"
                             Text(
-                                text = "Stage: $stage · Flow: $flow · S/T: $sScore/$tScore",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(start = 32.dp, top = 2.dp)
+                                text = "${snap.symbol} · ${snap.timeframe.label} · ${FormatUtils.formatTimestampUtc(snap.barOpenTimeMs)}",
+                                style = MaterialTheme.typography.labelMedium.merge(TabularNumStyle).copy(fontWeight = FontWeight.SemiBold)
                             )
+                        }
+                        Text(
+                            text = "C: ${FormatUtils.formatPrice(snap.close, 4)} · ${if (snap.isClosed) "Closed" else "Forming"} · DMIATRL_CHART",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Default.Delete, contentDescription = "Delete chart snapshot", modifier = Modifier.size(16.dp), tint = BearRed)
+                }
+            }
 
-                            if (isInspected) {
-                                Spacer(modifier = Modifier.height(6.dp))
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
-                                Spacer(modifier = Modifier.height(6.dp))
-                                listOf(
-                                    TelemetryFieldTiming.CLOSED_BAR,
-                                    TelemetryFieldTiming.CAPTURE_SNAPSHOT,
-                                    TelemetryFieldTiming.PASSIVE_CONTEXT
-                                ).forEach { timing ->
-                                    val fieldsForTiming = TelemetryFieldCatalog.scannerCsvFields.filter {
-                                        it.timing == timing && snap.hasValue(it.id)
-                                    }
-                                    if (fieldsForTiming.isNotEmpty()) {
-                                        Text(
-                                            text = timing.label.uppercase(),
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
-                                        )
-                                        fieldsForTiming.forEach { def ->
-                                            val rawVal = snap.displayValue(def.id) ?: "—"
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(vertical = 2.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.SpaceBetween
-                                            ) {
-                                                Text(
-                                                    text = "${def.label}: $rawVal ${def.unit}".trim(),
-                                                    style = MaterialTheme.typography.bodySmall.merge(TabularNumStyle),
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                                OutlinedButton(
-                                                    onClick = { seedingPair = def to snap }
-                                                ) {
-                                                    Text("+ Rule", style = MaterialTheme.typography.labelSmall)
-                                                }
-                                            }
-                                        }
-                                    }
+            val adx = ind.getNumeric("dmiatrl.ravv.adx")?.let { String.format(Locale.US, "%.1f", it) } ?: "—"
+            val tsi = ind.getNumeric("dmiatrl.tsi.tsi")?.let { String.format(Locale.US, "%.1f%%", it) } ?: "N/A"
+            val rit = ind.getNumeric("dmiatrl.rit.rawMovePct")?.let { String.format(Locale.US, "%.2f%%", it) } ?: "—"
+            Text(
+                text = "RAVV ADX: $adx · TSI: $tsi · RIT: $rit",
+                style = MaterialTheme.typography.labelSmall.merge(TabularNumStyle),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 32.dp, top = 2.dp)
+            )
+
+            if (isInspected) {
+                Spacer(modifier = Modifier.height(6.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "O ${snap.open} · H ${snap.high} · L ${snap.low} · C ${snap.close} · V ${snap.volume}",
+                    style = MaterialTheme.typography.bodySmall.merge(TabularNumStyle),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                listOf(
+                    TelemetryFieldNamespace.RAVV,
+                    TelemetryFieldNamespace.TSI,
+                    TelemetryFieldNamespace.RIT
+                ).forEach { ns ->
+                    val fields = TelemetryFieldCatalog.supportedFields.filter {
+                        it.namespace == ns && ind.hasValue(it.id)
+                    }
+                    if (fields.isNotEmpty()) {
+                        Text(
+                            text = ns.label.uppercase(),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+                        )
+                        fields.forEach { def ->
+                            val rawVal = ind.displayValue(def.id) ?: "—"
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "${def.label}: $rawVal ${def.unit}".trim(),
+                                    style = MaterialTheme.typography.bodySmall.merge(TabularNumStyle),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedButton(onClick = { onSeedField(def) }) {
+                                    Text("+ Rule", style = MaterialTheme.typography.labelSmall)
                                 }
                             }
                         }
@@ -312,28 +463,147 @@ fun TelemetryHistoryTab(
             }
         }
     }
+}
 
-    seedingPair?.let { (field, snap) ->
-        SeedConditionDialog(
-            field = field,
-            snapshot = snap,
-            onAdd = { cond ->
-                onSeedCondition(cond, snap)
-                seedingPair = null
-            },
-            onDismiss = { seedingPair = null }
-        )
+@Composable
+private fun ScannerSnapshotCard(
+    snap: TelemetrySnapshot,
+    isChecked: Boolean,
+    isInspected: Boolean,
+    onToggleExpand: () -> Unit,
+    onToggleSelect: () -> Unit,
+    onSeedField: (TelemetryFieldDef) -> Unit
+) {
+    Surface(
+        color = if (isChecked) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(
+            1.dp,
+            if (isChecked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onToggleExpand() }
+    ) {
+        Column(modifier = Modifier.padding(8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Checkbox(
+                        checked = isChecked,
+                        onCheckedChange = { onToggleSelect() },
+                        modifier = Modifier.size(32.dp)
+                    )
+                    Column {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Surface(
+                                color = BullGreen.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(4.dp)
+                            ) {
+                                Text(
+                                    text = "SCANNER",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = BullGreen,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                )
+                            }
+                            Text(
+                                text = "${snap.symbol} · ${snap.timeframe.label} · ${FormatUtils.formatTimestampUtc(snap.barOpenTimeMs)}",
+                                style = MaterialTheme.typography.labelMedium.merge(TabularNumStyle).copy(fontWeight = FontWeight.SemiBold)
+                            )
+                        }
+                        Text(
+                            text = "Captured ${FormatUtils.formatTimestampUtc(snap.capturedAtMs)} (lag ${snap.captureLagMs / 1000L}s) · v${snap.schemaVersion}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Text(
+                    text = snap.availability.label,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = when (snap.availability) {
+                        TelemetryAvailability.AVAILABLE -> BullGreen
+                        TelemetryAvailability.PARTIAL -> WarnAmber
+                        TelemetryAvailability.STALE -> WarnAmber
+                        TelemetryAvailability.NO_DATA -> BearRed
+                    }
+                )
+            }
+
+            val stage = snap.getEnum("scanner.confirmedStage") ?: "—"
+            val flow = snap.getEnum("scanner.ofActiveRegime") ?: "—"
+            val sScore = snap.getNumeric("scanner.structuralDirectionScore")?.toInt()?.toString() ?: "—"
+            val tScore = snap.getNumeric("scanner.tacticalDirectionScore")?.toInt()?.toString() ?: "—"
+            Text(
+                text = "Stage: $stage · Flow: $flow · S/T: $sScore/$tScore",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 32.dp, top = 2.dp)
+            )
+
+            if (isInspected) {
+                Spacer(modifier = Modifier.height(6.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                Spacer(modifier = Modifier.height(6.dp))
+                listOf(
+                    TelemetryFieldTiming.CLOSED_BAR,
+                    TelemetryFieldTiming.CAPTURE_SNAPSHOT,
+                    TelemetryFieldTiming.PASSIVE_CONTEXT
+                ).forEach { timing ->
+                    val fieldsForTiming = TelemetryFieldCatalog.scannerCsvFields.filter {
+                        it.timing == timing && snap.hasValue(it.id)
+                    }
+                    if (fieldsForTiming.isNotEmpty()) {
+                        Text(
+                            text = timing.label.uppercase(),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                        )
+                        fieldsForTiming.forEach { def ->
+                            val rawVal = snap.displayValue(def.id) ?: "—"
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "${def.label}: $rawVal ${def.unit}".trim(),
+                                    style = MaterialTheme.typography.bodySmall.merge(TabularNumStyle),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedButton(onClick = { onSeedField(def) }) {
+                                    Text("+ Rule", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
 @Composable
 private fun SeedConditionDialog(
     field: TelemetryFieldDef,
-    snapshot: TelemetrySnapshot,
+    rawVal: String,
+    numericVal: Double?,
+    enumVal: String?,
+    boolVal: Boolean?,
     onAdd: (RuleCondition) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val rawVal = snapshot.displayValue(field.id) ?: ""
     var selectedOp by remember { mutableStateOf(if (field.type == TelemetryFieldType.NUMBER) ConditionOperator.APPROX_EQ else ConditionOperator.EQ) }
     var useSimilarity by remember { mutableStateOf(field.type == TelemetryFieldType.NUMBER) }
     var tolTxt by remember { mutableStateOf(defaultToleranceFor(field).toString()) }
@@ -386,7 +656,7 @@ private fun SeedConditionDialog(
                 onClick = {
                     val cond = when (field.type) {
                         TelemetryFieldType.NUMBER -> {
-                            val refNum = snapshot.getNumeric(field.id) ?: return@Button
+                            val refNum = numericVal ?: return@Button
                             val tolVal = tolTxt.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: defaultToleranceFor(field)
                             RuleCondition(
                                 fieldId = field.id,
@@ -404,7 +674,7 @@ private fun SeedConditionDialog(
                             fieldId = field.id,
                             type = TelemetryFieldType.ENUM,
                             operator = selectedOp,
-                            enumValue = snapshot.getEnum(field.id) ?: "",
+                            enumValue = enumVal ?: return@Button,
                             matchMode = MatchMode.EXACT,
                             referenceValueRaw = rawVal
                         )
@@ -412,7 +682,7 @@ private fun SeedConditionDialog(
                             fieldId = field.id,
                             type = TelemetryFieldType.BOOLEAN,
                             operator = ConditionOperator.EQ,
-                            booleanValue = snapshot.getBoolean(field.id) ?: false,
+                            booleanValue = boolVal ?: return@Button,
                             matchMode = MatchMode.EXACT,
                             referenceValueRaw = rawVal
                         )

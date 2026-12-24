@@ -103,6 +103,8 @@ fun ChartScreen(viewModel: ChartViewModel) {
     val telemetryAlignment by viewModel.telemetryAlignment.collectAsStateWithLifecycle()
     val telemetryHistory by viewModel.telemetryHistory.collectAsStateWithLifecycle()
     val totalTelemetryCount by viewModel.totalTelemetryCount.collectAsStateWithLifecycle()
+    val chartSnapshots by viewModel.chartSnapshots.collectAsStateWithLifecycle()
+    val totalChartSnapshotCount by viewModel.totalChartSnapshotCount.collectAsStateWithLifecycle()
     val filterBySymTf by viewModel.filterHistoryBySymbolTf.collectAsStateWithLifecycle()
     val filterByRange by viewModel.filterHistoryByChartRange.collectAsStateWithLifecycle()
     val importProgress by viewModel.importProgress.collectAsStateWithLifecycle()
@@ -362,6 +364,8 @@ fun ChartScreen(viewModel: ChartViewModel) {
             onToggleExpanded = { viewModel.setInspectorExpanded(!chrome.isInspectorExpanded) },
             onClear = { viewModel.clearSelection() },
             telemetryAvailability = telemetryAlignment?.availability,
+            indicatorSnapshot = telemetryAlignment?.indicatorSnapshot,
+            onSaveSnapshot = { viewModel.recordActiveSelectionSnapshot() },
             onCreateRule = { viewModel.openRuleStudioForSelection() }
         )
     }
@@ -374,15 +378,18 @@ fun ChartScreen(viewModel: ChartViewModel) {
             activeSelection = chrome.selection,
             alignment = telemetryAlignment,
             history = telemetryHistory,
+            chartSnapshots = chartSnapshots,
             filterBySymbolTf = filterBySymTf,
             filterByChartRange = filterByRange,
             importProgress = importProgress,
             lastImportSummary = lastImportSummary,
             totalStoredCount = totalTelemetryCount,
+            totalChartSnapshotCount = totalChartSnapshotCount,
             feedbackMessage = ruleFeedback,
             onToggleFilterSymbolTf = { viewModel.toggleHistoryFilterSymbolTf() },
             onToggleFilterRange = { viewModel.toggleHistoryFilterRange() },
             onTriggerImport = { importLauncher.launch(arrayOf("*/*")) },
+            onDeleteChartSnapshot = { id -> viewModel.deleteChartSnapshot(id) },
             onSave = { rule, isEdit -> viewModel.saveRule(rule, isEdit) },
             onDuplicate = { id -> viewModel.duplicateRule(id) },
             onDelete = { id -> viewModel.deleteRule(id) },

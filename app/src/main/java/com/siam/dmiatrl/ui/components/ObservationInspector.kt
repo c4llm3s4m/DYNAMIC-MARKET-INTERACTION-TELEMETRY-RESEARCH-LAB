@@ -33,9 +33,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.siam.dmiatrl.chart.selection.ChartSelection
 import com.siam.dmiatrl.chart.selection.ObservationDataStatus
+import com.siam.dmiatrl.telemetry.IndicatorBarSnapshot
 import com.siam.dmiatrl.telemetry.TelemetryAvailability
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
+import java.util.Locale
 import com.siam.dmiatrl.ui.theme.BearRed
 import com.siam.dmiatrl.ui.theme.BullGreen
 import com.siam.dmiatrl.ui.theme.TabularNumStyle
@@ -55,6 +58,8 @@ fun ObservationInspector(
     onClear: () -> Unit,
     modifier: Modifier = Modifier,
     telemetryAvailability: TelemetryAvailability? = null,
+    indicatorSnapshot: IndicatorBarSnapshot? = null,
+    onSaveSnapshot: (() -> Unit)? = null,
     onCreateRule: (() -> Unit)? = null
 ) {
     Surface(
@@ -163,6 +168,30 @@ fun ObservationInspector(
                             is ChartSelection.RangeSelection -> RangeDetails(selection, pricePrecision)
                         }
 
+                        if (indicatorSnapshot != null && !indicatorSnapshot.isEmpty) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                val adx = indicatorSnapshot.getNumeric("dmiatrl.ravv.adx")
+                                    ?.let { String.format(Locale.US, "%.1f", it) } ?: "—"
+                                val vwap = indicatorSnapshot.getNumeric("dmiatrl.ravv.vwap")
+                                    ?.let { FormatUtils.formatPrice(it, pricePrecision) } ?: "—"
+                                val tsi = indicatorSnapshot.getNumeric("dmiatrl.tsi.tsi")
+                                    ?.let { String.format(Locale.US, "%.1f%%", it) } ?: "N/A"
+                                val rit = indicatorSnapshot.getNumeric("dmiatrl.rit.rawMovePct")
+                                    ?.let { String.format(Locale.US, "%.2f%%", it) } ?: "—"
+                                val ritSig = indicatorSnapshot.getEnum("dmiatrl.rit.signal") ?: ""
+                                MetricCell("RAVV ADX", adx)
+                                MetricCell("RAVV VWAP", vwap)
+                                MetricCell("TSI", tsi)
+                                MetricCell("RIT", if (ritSig.isNotEmpty() && ritSig != "NORMAL" && ritSig != "N/A") "$rit $ritSig" else rit)
+                            }
+                        }
+
                         if (onCreateRule != null) {
                             Spacer(modifier = Modifier.height(10.dp))
                             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
@@ -180,15 +209,22 @@ fun ObservationInspector(
                                     TelemetryAvailability.NO_DATA -> MaterialTheme.colorScheme.onSurfaceVariant
                                 }
                                 Text(
-                                    text = "Telemetry: ${av.label}",
+                                    text = "Scanner: ${av.label}",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = avColor
                                 )
-                                Button(
-                                    onClick = onCreateRule,
-                                    contentPadding = ButtonDefaults.ContentPadding
-                                ) {
-                                    Text("Create Rule", style = MaterialTheme.typography.labelMedium)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (onSaveSnapshot != null && selection !is ChartSelection.PriceSelection) {
+                                        OutlinedButton(onClick = onSaveSnapshot) {
+                                            Text("Save Snap", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                    Button(
+                                        onClick = onCreateRule,
+                                        contentPadding = ButtonDefaults.ContentPadding
+                                    ) {
+                                        Text("Create Rule", style = MaterialTheme.typography.labelMedium)
+                                    }
                                 }
                             }
                         }
