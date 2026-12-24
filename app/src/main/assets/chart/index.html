@@ -119,6 +119,14 @@
     lblEnd: 'rgba(255, 82, 82, 0.80)'
   };
 
+  // TSI sub-pane state (synchronized pane 2 inside the same Lightweight Charts v5 instance)
+  let tsiEnabled = false;
+  let tsiCollapsed = false;
+  let tsiBars = [];
+  let tsiOiLabel = '';
+  let tsiOiMsg = '';
+  let tsiAnchorSeries = null;
+
   let priceLineHandle = null;
   let candleMarkerApi = null;
   let pendingRangeAnchor = null; // { timeSec, price }
@@ -564,11 +572,235 @@
     ravvCtx.restore();
   }
 
+  function tsiColorFor(v) {
+    if (v === null || v === undefined || !isFinite(v)) return '#787B86';
+    if (v >= 80) return '#00E676';
+    if (v >= 60) return '#B2FF59';
+    if (v >= 40) return '#FFEB3B';
+    return '#FF5252';
+  }
+
+  function ensureTsiPane(shouldShow) {
+    if (!usesMultiPane) return;
+    if (shouldShow) {
+      if (!tsiAnchorSeries) {
+        try {
+          tsiAnchorSeries = chart.addSeries(LWC.LineSeries, {
+            color: 'rgba(0,0,0,0)',
+            lineWidth: 1,
+            lastValueVisible: false,
+            priceLineVisible: false,
+            crosshairMarkerVisible: false,
+            autoscaleInfoProvider: function () {
+              return { priceRange: { minValue: 0, maxValue: 100 } };
+            },
+            priceFormat: { type: 'price', precision: 0, minMove: 1 }
+          }, 2);
+          chart.priceScale('right', 2).applyOptions({
+            scaleMargins: { top: 0.12, bottom: 0.10 }
+          });
+          const panes = chart.panes ? chart.panes() : [];
+          if (panes.length >= 3) {
+            if (panes[0].setStretchFactor) panes[0].setStretchFactor(4.2);
+            if (panes[1].setStretchFactor) panes[1].setStretchFactor(0.95);
+            if (panes[2].setStretchFactor) panes[2].setStretchFactor(1.55);
+          }
+        } catch (_) {
+          tsiAnchorSeries = null;
+        }
+      }
+      if (tsiAnchorSeries && lastBarMap.size > 0) {
+        const firstT = lastBarMap.keys().next().value;
+        const lastT = lastCandleTimeSec;
+        if (firstT !== null && lastT !== null) {
+          const pts = firstT === lastT
+            ? [{ time: firstT, value: 50 }]
+            : [{ time: firstT, value: 50 }, { time: lastT, value: 50 }];
+          try { tsiAnchorSeries.setData(pts); } catch (_) {}
+        }
+      }
+    } else if (tsiAnchorSeries) {
+      try { chart.removeSeries(tsiAnchorSeries); } catch (_) {}
+      tsiAnchorSeries = null;
+      try {
+        const panes = chart.panes ? chart.panes() : [];
+        if (panes.length >= 2) {
+          if (panes[0].setStretchFactor) panes[0].setStretchFactor(3.8);
+          if (panes[1].setStretchFactor) panes[1].setStretchFactor(1.0);
+        }
+      } catch (_) {}
+    }
+  }
+
+  function getTsiPaneBounds() {
+    if (!usesMultiPane || !tsiAnchorSeries || !chart.panes) return null;
+    try {
+      const panes = chart.panes();
+      if (panes.length < 3) return null;
+      const h0 = panes[0].getHeight() || 0;
+      const h1 = panes[1].getHeight() || 0;
+      const h2 = panes[2].getHeight() || 0;
+      if (h2 < 24) return null;
+      // Account for 1px pane separators
+      const top = h0 + h1 + 2;
+      return { top: top, height: h2 };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function renderTsiCanvas() {
+    if (!tsiEnabled || tsiCollapsed || !tsiAnchorSeries) return;
+    const bounds = getTsiPaneBounds();
+    if (!bounds) return;
+    const plotWidth = getPlotWidth();
+    if (plotWidth <= 0) return;
+
+    const ts = chart.timeScale();
+    const { top, height } = bounds;
+    const padTop = height * 0.12;
+    const padBot = height * 0.10;
+    const usableH = Math.max(10, height - padTop - padBot);
+
+    function yForVal(v) {
+      const clamped = Math.max(-5, Math.min(105, v));
+      return top + padTop + usableH * (1 - (clamped / 100));
+    }
+
+    ravvCtx.save();
+    ravvCtx.beginPath();
+    ravvCtx.rect(0, top, plotWidth, height);
+    ravvCtx.clip();
+
+    // 1. Static threshold lines (80 green dashed, 50 gray dotted, 40 red dashed)
+    const hlines = [
+      { v: 80, color: '#4CAF50', dash: [5, 4] },
+      { v: 50, color: '#787B86', dash: [2, 3] },
+      { v: 40, color: '#FF5252', dash: [5, 4] }
+    ];
+    ravvCtx.lineWidth = 1;
+    for (let i = 0; i < hlines.length; i++) {
+      const hl = hlines[i];
+      const y = Math.round(yForVal(hl.v)) + 0.5;
+      ravvCtx.strokeStyle = hl.color;
+      ravvCtx.setLineDash(hl.dash);
+      ravvCtx.beginPath();
+      ravvCtx.moveTo(0, y);
+      ravvCtx.lineTo(plotWidth, y);
+      ravvCtx.stroke();
+    }
+    ravvCtx.setLineDash([]);
+
+    // 2. Dynamic-color TSI line (width 3), zero bridging across null/gap bars
+    ravvCtx.lineWidth = 3;
+    ravvCtx.lineCap = 'round';
+    ravvCtx.lineJoin = 'round';
+    let prevPt = null;
+    for (let i = 0; i < tsiBars.length; i++) {
+      const tb = tsiBars[i];
+      if (tb.gap === 1) prevPt = null;
+      if (tb.v === null || tb.v === undefined || !isFinite(tb.v)) {
+        prevPt = null;
+        continue;
+      }
+      const x = ts.timeToCoordinate(tb.t);
+      if (x === null) {
+        prevPt = null;
+        continue;
+      }
+      if (x < -100 && i < tsiBars.length - 1) {
+        const nextX = ts.timeToCoordinate(tsiBars[i + 1].t);
+        if (nextX !== null && nextX < -100) {
+          prevPt = null;
+          continue;
+        }
+      }
+      const y = yForVal(tb.v);
+      if (prevPt !== null) {
+        ravvCtx.strokeStyle = tsiColorFor(tb.v);
+        ravvCtx.beginPath();
+        ravvCtx.moveTo(prevPt.x, prevPt.y);
+        ravvCtx.lineTo(x, y);
+        ravvCtx.stroke();
+      }
+      prevPt = { x, y };
+      if (x > plotWidth + 100) break;
+    }
+
+    // 3. Compact 3-row HUD matching Pine table layout (top-right of TSI pane)
+    const latest = tsiBars.length > 0 ? tsiBars[tsiBars.length - 1] : null;
+    const tsiVal = latest && latest.v !== null && latest.v !== undefined && isFinite(latest.v) ? latest.v : null;
+    const ryVal = latest && latest.ry !== null && latest.ry !== undefined && isFinite(latest.ry) ? latest.ry : null;
+    const vsVal = latest && latest.vs !== null && latest.vs !== undefined && isFinite(latest.vs) ? latest.vs : null;
+    const statusText = latest && latest.st ? latest.st : 'UNAVAILABLE';
+    const row1Text = tsiVal !== null ? (tsiVal.toFixed(1) + '% (' + statusText + ')') : (tsiOiLabel || 'UNAVAILABLE');
+    const row1Color = tsiVal !== null ? tsiColorFor(tsiVal) : '#F59E0B';
+    const row2Text = ryVal !== null ? (ryVal.toFixed(2) + '%') : '—';
+    const row3Text = vsVal !== null ? (vsVal.toFixed(2) + 'x') : '—';
+    const row3Color = vsVal !== null ? (vsVal >= 1.0 ? '#4CAF50' : '#FF9800') : '#9BA6B2';
+
+    const rows = [
+      ['TREND STRENGTH', row1Text, row1Color],
+      ['RAW INTENSITY', row2Text, currentDark ? '#00FFBB' : '#0D9488'],
+      ['VOL SCALE FACTOR', row3Text, row3Color]
+    ];
+
+    ravvCtx.font = '600 9px -apple-system, Roboto, sans-serif';
+    let col0W = 0;
+    let col1W = 0;
+    for (let i = 0; i < rows.length; i++) {
+      col0W = Math.max(col0W, ravvCtx.measureText(rows[i][0]).width);
+      col1W = Math.max(col1W, ravvCtx.measureText(rows[i][1]).width);
+    }
+    const padX = 6;
+    const rowH = 15;
+    const hudW = col0W + col1W + padX * 3 + 4;
+    const hudH = rowH * 3;
+    const hudX = Math.max(4, plotWidth - hudW - 6);
+    const hudY = top + 5;
+
+    ravvCtx.fillStyle = currentDark ? 'rgba(17, 17, 17, 0.90)' : 'rgba(248, 250, 252, 0.92)';
+    ravvCtx.strokeStyle = currentDark ? 'rgba(120, 123, 134, 0.70)' : 'rgba(148, 163, 184, 0.85)';
+    ravvCtx.lineWidth = 1;
+    ravvCtx.fillRect(hudX, hudY, hudW, hudH);
+    ravvCtx.strokeRect(hudX + 0.5, hudY + 0.5, hudW - 1, hudH - 1);
+
+    for (let i = 0; i < rows.length; i++) {
+      const ry = hudY + i * rowH;
+      if (i > 0) {
+        ravvCtx.beginPath();
+        ravvCtx.moveTo(hudX, ry + 0.5);
+        ravvCtx.lineTo(hudX + hudW, ry + 0.5);
+        ravvCtx.stroke();
+      }
+      ravvCtx.textBaseline = 'middle';
+      ravvCtx.textAlign = 'left';
+      ravvCtx.fillStyle = currentDark ? '#E6EDF3' : '#0F172A';
+      ravvCtx.fillText(rows[i][0], hudX + padX, ry + rowH / 2 + 0.5);
+      ravvCtx.fillStyle = rows[i][2];
+      ravvCtx.fillText(rows[i][1], hudX + padX * 2 + col0W, ry + rowH / 2 + 0.5);
+    }
+
+    // Subtle top-left note if TSI is completely unavailable due to missing OI (keeps clear of TV logo)
+    if (tsiVal === null && tsiOiLabel) {
+      ravvCtx.font = '600 9px -apple-system, Roboto, sans-serif';
+      ravvCtx.textAlign = 'left';
+      ravvCtx.textBaseline = 'top';
+      ravvCtx.fillStyle = 'rgba(245, 158, 11, 0.92)';
+      const maxNoteW = Math.max(40, hudX - 12);
+      const note = tsiOiMsg ? tsiOiMsg : tsiOiLabel;
+      ravvCtx.fillText(note, 6, top + 6, maxNoteW);
+    }
+
+    ravvCtx.restore();
+  }
+
   function syncOverlays() {
     const ts = chart.timeScale();
     const mainPaneHeight = getMainPaneHeight();
 
     renderRavvCanvas(mainPaneHeight);
+    renderTsiCanvas();
 
     if (pendingRangeAnchor) {
       const x = ts.timeToCoordinate(pendingRangeAnchor.timeSec);
@@ -886,6 +1118,31 @@
       scheduleOverlaySync();
     },
 
+    setTsiData: function (payload) {
+      if (!payload) return;
+      tsiEnabled = Boolean(payload.enabled);
+      tsiCollapsed = Boolean(payload.collapsed);
+      tsiOiLabel = payload.oiLabel || '';
+      tsiOiMsg = payload.oiMsg || '';
+      const shouldShow = tsiEnabled && !tsiCollapsed;
+      tsiBars = shouldShow && Array.isArray(payload.bars) ? payload.bars : [];
+      ensureTsiPane(shouldShow);
+      scheduleOverlaySync();
+    },
+
+    updateTsiBar: function (tb) {
+      if (!tsiEnabled || tsiCollapsed || !tb || typeof tb.t !== 'number') return;
+      const lastIdx = tsiBars.length - 1;
+      if (lastIdx >= 0 && tsiBars[lastIdx].t === tb.t) {
+        tsiBars[lastIdx] = tb;
+      } else if (lastIdx < 0 || tb.t > tsiBars[lastIdx].t) {
+        tsiBars.push(tb);
+      } else {
+        return;
+      }
+      scheduleOverlaySync();
+    },
+
     setCandles: function (seriesKey, bars, gaps, preserveViewport) {
       const isNewSeries = seriesKey !== currentSeriesKey;
       const prevRange = (!isNewSeries && preserveViewport) ? chart.timeScale().getVisibleLogicalRange() : null;
@@ -915,6 +1172,7 @@
         pendingRangeAnchor = null;
         ravvBars = [];
         ravvBarColorMap.clear();
+        tsiBars = [];
         chart.timeScale().scrollToRealTime();
       } else if (prevRange && bars.length > prevCount && prevFirstTime !== null && bars.length > 0) {
         const oldestPrepended = bars[0].time < prevFirstTime;

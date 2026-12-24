@@ -11,12 +11,17 @@ import com.siam.dmiatrl.chart.selection.ChartSelection
 import com.siam.dmiatrl.chart.selection.ChartSelectionValidator
 import com.siam.dmiatrl.chart.selection.ChartToolMode
 import com.siam.dmiatrl.data.cache.SqliteCandleCache
+import com.siam.dmiatrl.data.cache.SqliteOiCache
 import com.siam.dmiatrl.data.model.Candle
 import com.siam.dmiatrl.data.model.DataFreshness
 import com.siam.dmiatrl.data.model.MarketSymbol
 import com.siam.dmiatrl.data.model.MarketWindowState
+import com.siam.dmiatrl.data.model.OiAvailabilityStatus
+import com.siam.dmiatrl.data.model.OiCoverageState
+import com.siam.dmiatrl.data.model.OiSample
 import com.siam.dmiatrl.data.model.Timeframe
 import com.siam.dmiatrl.data.network.BinanceFuturesApi
+import com.siam.dmiatrl.data.network.RateLimitException
 import com.siam.dmiatrl.data.pref.AppPreferences
 import com.siam.dmiatrl.data.repository.MarketDataRepository
 import com.siam.dmiatrl.indicator.IndicatorRegistry
@@ -24,7 +29,15 @@ import com.siam.dmiatrl.indicator.ravv.RavvAdxAnchoredVwap
 import com.siam.dmiatrl.indicator.ravv.RavvBarOutput
 import com.siam.dmiatrl.indicator.ravv.RavvSeriesResult
 import com.siam.dmiatrl.indicator.ravv.RavvSettings
+import com.siam.dmiatrl.indicator.tsi.TsiBarOutput
+import com.siam.dmiatrl.indicator.tsi.TsiIndicator
+import com.siam.dmiatrl.indicator.tsi.TsiSeriesResult
+import com.siam.dmiatrl.indicator.tsi.TsiSettings
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -33,6 +46,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
 
 data class ChartChromeState(
     val selectedSymbol: String = MarketSymbol.DEFAULT_SYMBOL,
@@ -45,10 +59,11 @@ data class ChartChromeState(
     val isInspectorExpanded: Boolean = false,
     val isScrolledAway: Boolean = false,
     val statusNotice: String? = null,
-    val ravvSettings: RavvSettings = RavvSettings()
+    val ravvSettings: RavvSettings = RavvSettings(),
+    val tsiSettings: TsiSettings = TsiSettings()
 )
 
-private data class RavvComputeKey(
+private data class IndicatorComputeKey(
     val symbol: String,
     val timeframe: Timeframe,
     val closedCount: Int,
@@ -64,11 +79,17 @@ class ChartViewModel(
 
     private val prefs = AppPreferences(application)
     private val cache = SqliteCandleCache(application)
+    private val oiCache = SqliteOiCache(application)
     private val api = BinanceFuturesApi()
 
     private val initialRavvSettings = prefs.getRavvSettings()
+    private val initialTsiSettings = prefs.getTsiSettings()
+
     val indicatorRegistry = IndicatorRegistry(
-        initialIndicators = listOf(RavvAdxAnchoredVwap(initialRavvSettings))
+        initialIndicators = listOf(
+            RavvAdxAnchoredVwap(initialRavvSettings),
+            TsiIndicator(initialTsiSettings)
+        )
     )
 
     private val repository = MarketDataRepository(
@@ -92,6 +113,18 @@ class ChartViewModel(
     private val _ravvLiveBar = MutableStateFlow<RavvBarOutput?>(null)
     val ravvLiveBar: StateFlow<RavvBarOutput?> = _ravvLiveBar.asStateFlow()
 
+    private val _oiCoverage = MutableStateFlow(OiCoverageState())
+    val oiCoverage: StateFlow<OiCoverageState> = _oiCoverage.asStateFlow()
+
+    private val _tsiSeries = MutableStateFlow<TsiSeriesResult?>(null)
+    val tsiSeries: StateFlow<TsiSeriesResult?> = _tsiSeries.asStateFlow()
+
+    private val _tsiLiveBar = MutableStateFlow<TsiBarOutput?>(null)
+    val tsiLiveBar: StateFlow<TsiBarOutput?> = _tsiLiveBar.asStateFlow()
+
+    private var oiFetchJob: Job? = null
+    private var lastOiKey: String = ""
+
     private val _chromeState = MutableStateFlow(
         ChartChromeState(
             selectedSymbol = savedStateHandle.get<String>(KEY_SYMBOL) ?: prefs.getSelectedSymbol(),
@@ -102,7 +135,8 @@ class ChartViewModel(
             toolMode = savedStateHandle.get<String>(KEY_TOOL_MODE)
                 ?.let { runCatching { ChartToolMode.valueOf(it) }.getOrNull() }
                 ?: ChartToolMode.BROWSE,
-            ravvSettings = initialRavvSettings
+            ravvSettings = initialRavvSettings,
+            tsiSettings = initialTsiSettings
         )
     )
     val chromeState: StateFlow<ChartChromeState> = _chromeState.asStateFlow()
@@ -111,6 +145,7 @@ class ChartViewModel(
         val initial = _chromeState.value
         updateActiveMetadata(initial.selectedSymbol, availableSymbols.value)
         repository.selectMarket(initial.selectedSymbol, initial.selectedTimeframe)
+        syncOiHistory(initial.selectedSymbol, initial.selectedTimeframe, force = true)
 
         viewModelScope.launch {
             availableSymbols.collect { list ->
@@ -118,12 +153,12 @@ class ChartViewModel(
             }
         }
 
-        // Recompute full chronological RAVV series ONLY when closed history, symbol/TF, or gaps change.
+        // Recompute full chronological indicator series ONLY when closed history, symbol/TF, or gaps change.
         // Never recalculates on crosshair moves, zoom/pan, or intra-bar forming ticks.
         viewModelScope.launch {
             windowState
                 .map { w ->
-                    RavvComputeKey(
+                    IndicatorComputeKey(
                         symbol = w.symbol,
                         timeframe = w.timeframe,
                         closedCount = w.closedCandles.size,
@@ -133,12 +168,26 @@ class ChartViewModel(
                     )
                 }
                 .distinctUntilChanged()
-                .collect {
-                    recomputeRavvSeries(windowState.value, _chromeState.value.ravvSettings)
+                .collect { key ->
+                    val window = windowState.value
+                    recomputeRavvSeries(window, _chromeState.value.ravvSettings)
+                    recomputeTsiSeries(window, _chromeState.value.tsiSettings, _oiCoverage.value)
+                    // Refresh OI once per closed candle rollover if key differs
+                    val oiSyncKey = "${key.symbol}_${key.timeframe.apiValue}_${key.lastClosedOpenMs}"
+                    if (oiSyncKey != lastOiKey && key.closedCount > 0 && _chromeState.value.tsiSettings.enabled) {
+                        syncOiHistory(key.symbol, key.timeframe, force = false)
+                    }
                 }
         }
 
-        // Keep an active CandleSelection synced and update provisional forming RAVV bar in O(1).
+        // Recompute TSI whenever OI coverage changes (without reloading candles)
+        viewModelScope.launch {
+            oiCoverage.collect { cov ->
+                recomputeTsiSeries(windowState.value, _chromeState.value.tsiSettings, cov)
+            }
+        }
+
+        // Keep active CandleSelection synced and update provisional forming RAVV/TSI bars in O(1).
         viewModelScope.launch {
             repository.liveTick.collect { tick ->
                 if (tick == null) return@collect
@@ -156,29 +205,165 @@ class ChartViewModel(
                     }
                 }
 
-                val ravvSettings = _chromeState.value.ravvSettings
-                val series = _ravvSeries.value
                 val window = windowState.value
-                if (ravvSettings.enabled && !tick.isClosed && series != null &&
-                    series.symbol == window.symbol &&
-                    series.timeframe == window.timeframe &&
-                    series.finalizedState != null &&
-                    tick.openTimeMs > series.finalizedState.lastOpenTimeMs
+                val ravvSettings = _chromeState.value.ravvSettings
+                val rSeries = _ravvSeries.value
+                if (ravvSettings.enabled && !tick.isClosed && rSeries != null &&
+                    rSeries.symbol == window.symbol &&
+                    rSeries.timeframe == window.timeframe &&
+                    rSeries.finalizedState != null &&
+                    tick.openTimeMs > rSeries.finalizedState.lastOpenTimeMs
                 ) {
-                    val provisional = RavvAdxAnchoredVwap.computeProvisionalFormingBar(
-                        finalizedState = series.finalizedState,
+                    _ravvLiveBar.value = RavvAdxAnchoredVwap.computeProvisionalFormingBar(
+                        finalizedState = rSeries.finalizedState,
                         formingCandle = tick,
                         timeframe = window.timeframe,
                         rawSettings = ravvSettings
                     )
-                    _ravvLiveBar.value = provisional
+                }
+
+                val tsiSettings = _chromeState.value.tsiSettings
+                val tSeries = _tsiSeries.value
+                val cov = _oiCoverage.value
+                if (tsiSettings.enabled && !tick.isClosed && tSeries != null &&
+                    tSeries.symbol == window.symbol &&
+                    tSeries.timeframe == window.timeframe &&
+                    tSeries.finalizedState != null &&
+                    tick.openTimeMs > tSeries.finalizedState.lastOpenTimeMs
+                ) {
+                    val liveOi = if (cov.symbol == window.symbol && cov.timeframe == window.timeframe) {
+                        cov.liveSample
+                    } else {
+                        null
+                    }
+                    val aligned = TsiIndicator.resolveAlignedOi(
+                        candle = tick,
+                        oiByOpenTimeMs = emptyMap(),
+                        liveOiSample = liveOi
+                    )
+                    _tsiLiveBar.value = TsiIndicator.computeProvisionalFormingBar(
+                        finalizedState = tSeries.finalizedState,
+                        formingCandle = tick,
+                        timeframe = window.timeframe,
+                        rawSettings = tsiSettings,
+                        alignedOi = aligned
+                    )
                 }
             }
         }
     }
 
+    private fun syncOiHistory(symbol: String, timeframe: Timeframe, force: Boolean) {
+        val cleanSym = symbol.trim().uppercase()
+        val period = OiSample.supportedBinancePeriod(timeframe)
+        if (period == null) {
+            oiFetchJob?.cancel()
+            lastOiKey = "${cleanSym}_${timeframe.apiValue}_MISMATCH"
+            _oiCoverage.value = OiCoverageState(
+                symbol = cleanSym,
+                timeframe = timeframe,
+                status = OiAvailabilityStatus.CADENCE_MISMATCH,
+                message = "${timeframe.label} unsupported by Binance openInterestHist (min 5m)"
+            )
+            return
+        }
+
+        val lastClosedMs = windowState.value.closedCandles.lastOrNull()?.openTimeMs ?: -1L
+        val targetKey = "${cleanSym}_${timeframe.apiValue}_$lastClosedMs"
+        if (!force && targetKey == lastOiKey) return
+        lastOiKey = targetKey
+
+        oiFetchJob?.cancel()
+        oiFetchJob = viewModelScope.launch {
+            // 1. Load cached historical OI immediately
+            val cached = oiCache.loadLatest(cleanSym, period, 500)
+            if (cleanSym != _chromeState.value.selectedSymbol || timeframe != _chromeState.value.selectedTimeframe) {
+                return@launch
+            }
+            if (cached.isNotEmpty()) {
+                _oiCoverage.value = OiCoverageState(
+                    symbol = cleanSym,
+                    timeframe = timeframe,
+                    status = OiAvailabilityStatus.PARTIAL,
+                    samples = cached,
+                    message = "Loaded ${cached.size} cached OI samples"
+                )
+            } else {
+                _oiCoverage.value = OiCoverageState(
+                    symbol = cleanSym,
+                    timeframe = timeframe,
+                    status = OiAvailabilityStatus.LOADING,
+                    message = "Fetching Binance openInterestHist ($period)…"
+                )
+            }
+
+            if (!checkNetworkConnected()) {
+                _oiCoverage.update {
+                    it.copy(
+                        status = if (cached.isEmpty()) OiAvailabilityStatus.OFFLINE else OiAvailabilityStatus.PARTIAL,
+                        message = if (cached.isEmpty()) "Offline — no cached OI" else "Offline — cached OI (${cached.size} bars)"
+                    )
+                }
+                return@launch
+            }
+
+            try {
+                val (remoteHist, liveOi) = coroutineScope {
+                    val histDef = async { api.fetchOpenInterestHist(cleanSym, period, limit = 500) }
+                    val liveDef = async { runCatching { api.fetchLiveOpenInterest(cleanSym, period) }.getOrNull() }
+                    histDef.await() to liveDef.await()
+                }
+                if (cleanSym != _chromeState.value.selectedSymbol || timeframe != _chromeState.value.selectedTimeframe) {
+                    return@launch
+                }
+                if (remoteHist.isNotEmpty()) {
+                    oiCache.upsertSamples(cleanSym, period, remoteHist)
+                    oiCache.pruneExcess(cleanSym, period)
+                }
+                val merged = mergeOiSamples(cached, remoteHist)
+                _oiCoverage.value = OiCoverageState(
+                    symbol = cleanSym,
+                    timeframe = timeframe,
+                    status = if (merged.isNotEmpty()) OiAvailabilityStatus.AVAILABLE else OiAvailabilityStatus.UNAVAILABLE,
+                    samples = merged,
+                    liveSample = liveOi,
+                    lastFetchedMs = System.currentTimeMillis(),
+                    message = if (merged.isNotEmpty()) {
+                        "Binance openInterestHist ($period, ~30d retention)"
+                    } else {
+                        "No OI history returned for $cleanSym $period"
+                    }
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (rle: RateLimitException) {
+                _oiCoverage.update {
+                    it.copy(
+                        status = if (cached.isNotEmpty()) OiAvailabilityStatus.PARTIAL else OiAvailabilityStatus.UNAVAILABLE,
+                        message = rle.message
+                    )
+                }
+            } catch (e: IOException) {
+                _oiCoverage.update {
+                    it.copy(
+                        status = if (cached.isNotEmpty()) OiAvailabilityStatus.PARTIAL else OiAvailabilityStatus.UNAVAILABLE,
+                        message = e.message ?: "OI fetch failed"
+                    )
+                }
+            }
+        }
+    }
+
+    private fun mergeOiSamples(existing: List<OiSample>, incoming: List<OiSample>): List<OiSample> {
+        val map = sortedMapOf<Long, OiSample>()
+        for (s in existing) if (s.isValid()) map[s.timestampMs] = s
+        for (s in incoming) if (s.isValid()) map[s.timestampMs] = s
+        val values = map.values.toList()
+        return if (values.size > 1_500) values.subList(values.size - 1_500, values.size) else values
+    }
+
     private fun recomputeRavvSeries(window: MarketWindowState, settings: RavvSettings) {
-        if (!settings.enabled || window.closedCandles.isEmpty() && window.formingCandle == null) {
+        if (!settings.enabled || (window.closedCandles.isEmpty() && window.formingCandle == null)) {
             _ravvSeries.value = RavvSeriesResult(
                 symbol = window.symbol,
                 timeframe = window.timeframe,
@@ -199,7 +384,6 @@ class ChartViewModel(
                     rawSettings = settings
                 )
             }
-            // Discard stale background compute if market or settings changed mid-flight.
             val currentWindow = windowState.value
             val currentSettings = _chromeState.value.ravvSettings
             if (result.symbol == currentWindow.symbol &&
@@ -224,18 +408,121 @@ class ChartViewModel(
         }
     }
 
+    private fun recomputeTsiSeries(
+        window: MarketWindowState,
+        settings: TsiSettings,
+        coverage: OiCoverageState
+    ) {
+        if (!settings.enabled || (window.closedCandles.isEmpty() && window.formingCandle == null)) {
+            _tsiSeries.value = TsiSeriesResult(
+                symbol = window.symbol,
+                timeframe = window.timeframe,
+                settings = settings,
+                oiStatus = coverage.status,
+                oiCoverageBars = 0,
+                totalBars = 0,
+                bars = emptyList(),
+                finalizedState = null,
+                oiStatusMessage = coverage.message
+            )
+            _tsiLiveBar.value = null
+            return
+        }
+        val alignedMap = if (coverage.symbol == window.symbol && coverage.timeframe == window.timeframe) {
+            coverage.toAlignedMap()
+        } else {
+            emptyMap()
+        }
+        val liveOi = if (coverage.symbol == window.symbol && coverage.timeframe == window.timeframe) {
+            coverage.liveSample
+        } else {
+            null
+        }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.Default) {
+                TsiIndicator.computeSeries(
+                    symbol = window.symbol,
+                    timeframe = window.timeframe,
+                    candles = window.allCandlesAscending(),
+                    rawSettings = settings,
+                    oiByOpenTimeMs = alignedMap,
+                    liveOiSample = liveOi,
+                    oiStatus = if (coverage.symbol == window.symbol && coverage.timeframe == window.timeframe) {
+                        coverage.status
+                    } else {
+                        OiAvailabilityStatus.LOADING
+                    },
+                    oiMessage = if (coverage.symbol == window.symbol && coverage.timeframe == window.timeframe) {
+                        coverage.message
+                    } else {
+                        null
+                    }
+                )
+            }
+            val currentWindow = windowState.value
+            val currentSettings = _chromeState.value.tsiSettings
+            if (result.symbol == currentWindow.symbol &&
+                result.timeframe == currentWindow.timeframe &&
+                result.settings == currentSettings.validated()
+            ) {
+                _tsiSeries.value = result
+                val forming = currentWindow.formingCandle
+                _tsiLiveBar.value = if (forming != null && result.finalizedState != null &&
+                    forming.openTimeMs > result.finalizedState.lastOpenTimeMs
+                ) {
+                    val fOi = TsiIndicator.resolveAlignedOi(forming, alignedMap, liveOi)
+                    TsiIndicator.computeProvisionalFormingBar(
+                        finalizedState = result.finalizedState,
+                        formingCandle = forming,
+                        timeframe = currentWindow.timeframe,
+                        rawSettings = currentSettings,
+                        alignedOi = fOi
+                    )
+                } else {
+                    null
+                }
+            }
+        }
+    }
+
     fun updateRavvSettings(settings: RavvSettings) {
         val clean = settings.validated()
         if (clean == _chromeState.value.ravvSettings) return
         prefs.saveRavvSettings(clean)
         indicatorRegistry.register(RavvAdxAnchoredVwap(clean))
         _chromeState.update { it.copy(ravvSettings = clean) }
-        // Recalculate purely from cached window candles — zero REST/WS reload.
         recomputeRavvSeries(windowState.value, clean)
     }
 
     fun resetRavvSettings() {
         updateRavvSettings(RavvSettings(enabled = _chromeState.value.ravvSettings.enabled))
+    }
+
+    fun updateTsiSettings(settings: TsiSettings) {
+        val clean = settings.validated()
+        if (clean == _chromeState.value.tsiSettings) return
+        val wasEnabled = _chromeState.value.tsiSettings.enabled
+        prefs.saveTsiSettings(clean)
+        indicatorRegistry.register(TsiIndicator(clean))
+        _chromeState.update { it.copy(tsiSettings = clean) }
+        if (clean.enabled && !wasEnabled) {
+            syncOiHistory(_chromeState.value.selectedSymbol, _chromeState.value.selectedTimeframe, force = false)
+        }
+        recomputeTsiSeries(windowState.value, clean, _oiCoverage.value)
+    }
+
+    fun resetTsiSettings() {
+        val cur = _chromeState.value.tsiSettings
+        updateTsiSettings(TsiSettings(enabled = cur.enabled, collapsed = cur.collapsed))
+    }
+
+    fun findTsiBarAt(openTimeMs: Long): TsiBarOutput? {
+        val live = _tsiLiveBar.value
+        if (live != null && live.openTimeMs == openTimeMs) return live
+        val list = _tsiSeries.value?.bars ?: return null
+        return list.binarySearchBy(openTimeMs) { it.openTimeMs }
+            .takeIf { it >= 0 }
+            ?.let { list[it] }
     }
 
     private fun updateActiveMetadata(symbol: String, list: List<MarketSymbol>) {
@@ -253,6 +540,7 @@ class ChartViewModel(
         updateActiveMetadata(clean, availableSymbols.value)
         _crosshair.value = null
         _ravvLiveBar.value = null
+        _tsiLiveBar.value = null
         _chromeState.update {
             it.copy(
                 selectedSymbol = clean,
@@ -263,6 +551,7 @@ class ChartViewModel(
             )
         }
         repository.selectMarket(clean, _chromeState.value.selectedTimeframe)
+        syncOiHistory(clean, _chromeState.value.selectedTimeframe, force = true)
     }
 
     fun selectTimeframe(timeframe: Timeframe) {
@@ -271,6 +560,7 @@ class ChartViewModel(
         prefs.setSelectedTimeframe(timeframe)
         _crosshair.value = null
         _ravvLiveBar.value = null
+        _tsiLiveBar.value = null
         _chromeState.update {
             it.copy(
                 selectedTimeframe = timeframe,
@@ -281,6 +571,7 @@ class ChartViewModel(
             )
         }
         repository.selectMarket(_chromeState.value.selectedSymbol, timeframe)
+        syncOiHistory(_chromeState.value.selectedSymbol, timeframe, force = true)
     }
 
     fun toggleTheme() {
@@ -430,6 +721,7 @@ class ChartViewModel(
 
     fun refresh() {
         repository.refresh()
+        syncOiHistory(_chromeState.value.selectedSymbol, _chromeState.value.selectedTimeframe, force = true)
         viewModelScope.launch {
             if (checkNetworkConnected()) {
                 repository.refreshSymbols()
@@ -454,8 +746,10 @@ class ChartViewModel(
     }
 
     override fun onCleared() {
+        oiFetchJob?.cancel()
         repository.close()
         cache.close()
+        oiCache.close()
         super.onCleared()
     }
 

@@ -27,6 +27,9 @@ import com.siam.dmiatrl.data.model.MarketWindowState
 import com.siam.dmiatrl.indicator.ravv.RavvBarOutput
 import com.siam.dmiatrl.indicator.ravv.RavvOverlayRenderer
 import com.siam.dmiatrl.indicator.ravv.RavvSeriesResult
+import com.siam.dmiatrl.indicator.tsi.TsiBarOutput
+import com.siam.dmiatrl.indicator.tsi.TsiOverlayRenderer
+import com.siam.dmiatrl.indicator.tsi.TsiSeriesResult
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.util.Locale
@@ -68,6 +71,10 @@ fun LightweightChartView(
     ravvLiveBar: RavvBarOutput?,
     ravvEnabled: Boolean,
     ravvShowLabels: Boolean,
+    tsiSeries: TsiSeriesResult?,
+    tsiLiveBar: TsiBarOutput?,
+    tsiEnabled: Boolean,
+    tsiCollapsed: Boolean,
     pricePrecision: Int,
     tickSize: Double,
     isDarkTheme: Boolean,
@@ -94,6 +101,7 @@ fun LightweightChartView(
     var lastRenderedGapCount by remember { mutableStateOf(0) }
     var lastLiveUpdateKey by remember { mutableStateOf("") }
     var lastRavvLiveKey by remember { mutableStateOf("") }
+    var lastTsiLiveKey by remember { mutableStateOf("") }
 
     val currentOnCrosshair by rememberUpdatedState(onCrosshairChanged)
     val currentOnCandleTap by rememberUpdatedState(onCandleTap)
@@ -339,6 +347,42 @@ fun LightweightChartView(
         lastRavvLiveKey = key
         val barPayload = RavvOverlayRenderer.toSingleBarPayloadJson(ravvLiveBar)
         webViewRef?.evaluateJavascript("window.dmiatrl.updateRavvBar($barPayload);", null)
+    }
+
+    // TSI sub-pane full series sync (guarded strictly to active symbol & timeframe)
+    val matchingTsiSeries = tsiSeries?.takeIf {
+        it.symbol == windowState.symbol && it.timeframe == windowState.timeframe
+    }
+    LaunchedEffect(
+        isChartReady,
+        windowState.symbol,
+        windowState.timeframe,
+        matchingTsiSeries,
+        tsiEnabled,
+        tsiCollapsed
+    ) {
+        if (!isChartReady) return@LaunchedEffect
+        val payload = TsiOverlayRenderer.toSeriesPayloadJson(
+            enabled = tsiEnabled,
+            collapsed = tsiCollapsed,
+            bars = matchingTsiSeries?.bars.orEmpty(),
+            oiStatusLabel = matchingTsiSeries?.oiStatus?.label ?: "OI unavailable",
+            oiMessage = matchingTsiSeries?.oiStatusMessage
+        )
+        webViewRef?.evaluateJavascript("window.dmiatrl.setTsiData($payload);", null)
+        lastTsiLiveKey = ""
+    }
+
+    // TSI O(1) provisional forming-bar update
+    LaunchedEffect(isChartReady, tsiEnabled, tsiCollapsed, tsiLiveBar, matchingTsiSeries) {
+        if (!isChartReady || !tsiEnabled || tsiCollapsed || tsiLiveBar == null || matchingTsiSeries == null) {
+            return@LaunchedEffect
+        }
+        val key = "${tsiLiveBar.openTimeMs}_${tsiLiveBar.tsi}_${tsiLiveBar.rawMovePct}_${tsiLiveBar.rawIntensityYardstick}_${tsiLiveBar.volScaleFactor}"
+        if (key == lastTsiLiveKey) return@LaunchedEffect
+        lastTsiLiveKey = key
+        val barPayload = TsiOverlayRenderer.toSingleBarPayloadJson(tsiLiveBar)
+        webViewRef?.evaluateJavascript("window.dmiatrl.updateTsiBar($barPayload);", null)
     }
 
     // Active selection overlay sync

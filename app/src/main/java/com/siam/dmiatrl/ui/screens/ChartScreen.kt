@@ -69,6 +69,7 @@ import com.siam.dmiatrl.data.model.Timeframe
 import com.siam.dmiatrl.ui.components.ObservationInspector
 import com.siam.dmiatrl.ui.components.RavvSettingsSheet
 import com.siam.dmiatrl.ui.components.SymbolSearchSheet
+import com.siam.dmiatrl.ui.components.TsiSettingsSheet
 import com.siam.dmiatrl.ui.theme.BearRed
 import com.siam.dmiatrl.ui.theme.BullGreen
 import com.siam.dmiatrl.ui.theme.TabularNumStyle
@@ -87,10 +88,13 @@ fun ChartScreen(viewModel: ChartViewModel) {
     val crosshair by viewModel.crosshair.collectAsStateWithLifecycle()
     val ravvSeries by viewModel.ravvSeries.collectAsStateWithLifecycle()
     val ravvLiveBar by viewModel.ravvLiveBar.collectAsStateWithLifecycle()
+    val tsiSeries by viewModel.tsiSeries.collectAsStateWithLifecycle()
+    val tsiLiveBar by viewModel.tsiLiveBar.collectAsStateWithLifecycle()
 
     val scrollController = remember { ChartScrollController() }
     var showSymbolSheet by remember { mutableStateOf(false) }
     var showRavvSheet by remember { mutableStateOf(false) }
+    var showTsiSheet by remember { mutableStateOf(false) }
 
     // Light 1s ticker strictly for freshness age text (does not touch chart WebView)
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -128,12 +132,14 @@ fun ChartScreen(viewModel: ChartViewModel) {
             onRefresh = { viewModel.refresh() }
         )
 
-        // 2. Timeframe Selector Bar + Compact RAVV Indicator Pill
+        // 2. Timeframe Selector Bar + Compact RAVV / TSI Indicator Pills
         TimeframeBar(
             selected = chrome.selectedTimeframe,
             ravvEnabled = chrome.ravvSettings.enabled,
+            tsiEnabled = chrome.tsiSettings.enabled,
             onSelect = { viewModel.selectTimeframe(it) },
-            onOpenRavvSettings = { showRavvSheet = true }
+            onOpenRavvSettings = { showRavvSheet = true },
+            onOpenTsiSettings = { showTsiSheet = true }
         )
 
         // 3. Compact OHLCV Readout Strip (shows hovered crosshair candle or latest live bar)
@@ -180,6 +186,10 @@ fun ChartScreen(viewModel: ChartViewModel) {
                 ravvLiveBar = ravvLiveBar,
                 ravvEnabled = chrome.ravvSettings.enabled,
                 ravvShowLabels = chrome.ravvSettings.showLabels,
+                tsiSeries = tsiSeries,
+                tsiLiveBar = tsiLiveBar,
+                tsiEnabled = chrome.tsiSettings.enabled,
+                tsiCollapsed = chrome.tsiSettings.collapsed,
                 pricePrecision = precision,
                 tickSize = chrome.activeMetadata.tickSize,
                 isDarkTheme = chrome.isDarkTheme,
@@ -265,7 +275,24 @@ fun ChartScreen(viewModel: ChartViewModel) {
             }
         }
 
-        // 6. Compact Selection / Drawing Toolbar
+        // 6. Compact TSI readout strip (raw intensity & yardstick for hovered/selected candle, NO extra lines)
+        if (chrome.tsiSettings.enabled) {
+            val readoutMs = crosshair?.timeSec?.times(1000L)
+                ?: (chrome.selection as? com.siam.dmiatrl.chart.selection.ChartSelection.CandleSelection)?.openTimeMs
+            val activeTsiBar = readoutMs?.let { viewModel.findTsiBarAt(it) }
+                ?: tsiLiveBar
+                ?: tsiSeries?.latestBar
+            TsiReadoutStrip(
+                bar = activeTsiBar,
+                collapsed = chrome.tsiSettings.collapsed,
+                oiStatus = tsiSeries?.oiStatus,
+                onToggleCollapse = {
+                    viewModel.updateTsiSettings(chrome.tsiSettings.copy(collapsed = !chrome.tsiSettings.collapsed))
+                }
+            )
+        }
+
+        // 7. Compact Selection / Drawing Toolbar
         SelectionToolBar(
             activeMode = chrome.toolMode,
             hasSelection = chrome.selection != null || chrome.pendingRangeStartMs != null,
@@ -273,7 +300,7 @@ fun ChartScreen(viewModel: ChartViewModel) {
             onClear = { viewModel.clearSelection() }
         )
 
-        // 7. Collapsible Observation Inspector
+        // 8. Collapsible Observation Inspector
         ObservationInspector(
             selection = chrome.selection,
             pricePrecision = precision,
@@ -298,6 +325,16 @@ fun ChartScreen(viewModel: ChartViewModel) {
             onApply = { viewModel.updateRavvSettings(it) },
             onResetDefaults = { viewModel.resetRavvSettings() },
             onDismiss = { showRavvSheet = false }
+        )
+    }
+
+    if (showTsiSheet) {
+        TsiSettingsSheet(
+            currentSettings = chrome.tsiSettings,
+            tsiResult = tsiSeries,
+            onApply = { viewModel.updateTsiSettings(it) },
+            onResetDefaults = { viewModel.resetTsiSettings() },
+            onDismiss = { showTsiSheet = false }
         )
     }
 }
@@ -465,8 +502,10 @@ private fun FreshnessPill(
 private fun TimeframeBar(
     selected: Timeframe,
     ravvEnabled: Boolean,
+    tsiEnabled: Boolean,
     onSelect: (Timeframe) -> Unit,
-    onOpenRavvSettings: () -> Unit
+    onOpenRavvSettings: () -> Unit,
+    onOpenTsiSettings: () -> Unit
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -513,7 +552,7 @@ private fun TimeframeBar(
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 },
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                             )
                         }
                     }
@@ -521,44 +560,120 @@ private fun TimeframeBar(
 
                 Spacer(modifier = Modifier.width(6.dp))
 
-                Surface(
-                    color = if (ravvEnabled) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant
-                    },
-                    shape = RoundedCornerShape(6.dp),
-                    border = BorderStroke(
-                        1.dp,
-                        if (ravvEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                    ),
-                    modifier = Modifier.clickable { onOpenRavvSettings() }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(if (ravvEnabled) BullGreen else MaterialTheme.colorScheme.onSurfaceVariant)
-                        )
-                        Text(
-                            text = "RAVV",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = if (ravvEnabled) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                        )
-                    }
-                }
+                IndicatorPill(label = "RAVV", enabled = ravvEnabled, onClick = onOpenRavvSettings)
+                Spacer(modifier = Modifier.width(4.dp))
+                IndicatorPill(label = "TSI", enabled = tsiEnabled, onClick = onOpenTsiSettings)
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
         }
+    }
+}
+
+@Composable
+private fun IndicatorPill(
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = if (enabled) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant
+        },
+        shape = RoundedCornerShape(6.dp),
+        border = BorderStroke(
+            1.dp,
+            if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+        ),
+        modifier = Modifier.clickable { onClick() }
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(5.dp)
+                    .clip(CircleShape)
+                    .background(if (enabled) BullGreen else MaterialTheme.colorScheme.onSurfaceVariant)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = if (enabled) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun TsiReadoutStrip(
+    bar: com.siam.dmiatrl.indicator.tsi.TsiBarOutput?,
+    collapsed: Boolean,
+    oiStatus: com.siam.dmiatrl.data.model.OiAvailabilityStatus?,
+    onToggleCollapse: () -> Unit
+) {
+    val tsiText = bar?.tsi?.let { String.format(java.util.Locale.US, "%.1f%%", it) } ?: "N/A"
+    val rawText = bar?.rawMovePct?.let { String.format(java.util.Locale.US, "%.2f%%", it) } ?: "—"
+    val yardText = bar?.rawIntensityYardstick?.let { String.format(java.util.Locale.US, "%.2f%%", it) } ?: "—"
+    val tsiColor = when {
+        bar?.tsi == null -> WarnAmber
+        bar.tsi >= 80.0 -> BullGreen
+        bar.tsi >= 60.0 -> Color(0xFFB2FF59)
+        bar.tsi >= 40.0 -> Color(0xFFFFEB3B)
+        else -> BearRed
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .clickable { onToggleCollapse() }
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "TSI $tsiText",
+                style = MaterialTheme.typography.labelSmall.merge(TabularNumStyle).copy(fontWeight = FontWeight.Bold),
+                color = tsiColor
+            )
+            Text(
+                text = "Raw $rawText",
+                style = MaterialTheme.typography.labelSmall.merge(TabularNumStyle),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = "Yardstick $yardText",
+                style = MaterialTheme.typography.labelSmall.merge(TabularNumStyle),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (oiStatus != null && oiStatus != com.siam.dmiatrl.data.model.OiAvailabilityStatus.AVAILABLE) {
+                Text(
+                    text = oiStatus.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = WarnAmber
+                )
+            }
+        }
+        Text(
+            text = if (collapsed) "Show ▲" else "Hide ▼",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary
+        )
     }
 }
 

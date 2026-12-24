@@ -2,6 +2,7 @@ package com.siam.dmiatrl.data.network
 
 import com.siam.dmiatrl.data.model.Candle
 import com.siam.dmiatrl.data.model.MarketSymbol
+import com.siam.dmiatrl.data.model.OiSample
 import com.siam.dmiatrl.data.model.Timeframe
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -77,6 +78,50 @@ class BinanceFuturesApi(
         }
         val body = executeGet(url)
         return BinanceParsers.parseRestKlines(body)
+    }
+
+    /**
+     * Fetches historical Open Interest samples from `/futures/data/openInterestHist`.
+     * Binance supports periods `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `12h`, `1d`
+     * with max limit 500 and ~30 days retention. Does NOT support `1m`.
+     */
+    suspend fun fetchOpenInterestHist(
+        symbol: String,
+        period: String,
+        limit: Int = DEFAULT_PAGE_LIMIT,
+        startTimeMs: Long? = null,
+        endTimeMs: Long? = null
+    ): List<OiSample> {
+        val safeSymbol = symbol.trim().uppercase()
+        val safeLimit = limit.coerceIn(1, 500)
+        val url = buildString {
+            append(baseUrl)
+            append("/futures/data/openInterestHist?symbol=")
+            append(safeSymbol)
+            append("&period=")
+            append(period)
+            append("&limit=")
+            append(safeLimit)
+            if (startTimeMs != null && startTimeMs > 0L) {
+                append("&startTime=")
+                append(startTimeMs)
+            }
+            if (endTimeMs != null && endTimeMs > 0L) {
+                append("&endTime=")
+                append(endTimeMs)
+            }
+        }
+        val body = executeGet(url)
+        return BinanceParsers.parseOpenInterestHist(body, safeSymbol, period)
+    }
+
+    /**
+     * Fetches the current live Open Interest snapshot (`openInterest` in base contracts).
+     */
+    suspend fun fetchLiveOpenInterest(symbol: String, period: String): OiSample? {
+        val safeSymbol = symbol.trim().uppercase()
+        val body = executeGet("$baseUrl/fapi/v1/openInterest?symbol=$safeSymbol")
+        return BinanceParsers.parseLiveOpenInterest(body, safeSymbol, period)
     }
 
     private suspend fun executeGet(url: String): String {

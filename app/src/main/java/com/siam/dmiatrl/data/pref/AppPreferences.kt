@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import com.siam.dmiatrl.data.model.MarketSymbol
 import com.siam.dmiatrl.data.model.Timeframe
 import com.siam.dmiatrl.indicator.ravv.RavvSettings
+import com.siam.dmiatrl.indicator.tsi.TsiSettings
 import kotlinx.serialization.json.Json
 
 class AppPreferences(context: Context) {
@@ -21,6 +22,7 @@ class AppPreferences(context: Context) {
         private const val KEY_SYMBOLS_JSON = "cached_symbols_json"
         private const val KEY_SYMBOLS_FETCHED_MS = "cached_symbols_fetched_ms"
         private const val KEY_RAVV_SETTINGS_JSON = "ravv_settings_json"
+        private const val KEY_TSI_SETTINGS_JSON = "tsi_settings_json"
         private const val SYMBOLS_TTL_MS = 6L * 3_600_000L
     }
 
@@ -77,6 +79,19 @@ class AppPreferences(context: Context) {
         val clean = settings.validated()
         runCatching { json.encodeToString(clean) }.getOrNull()?.let { encoded ->
             prefs.edit().putString(KEY_RAVV_SETTINGS_JSON, encoded).apply()
+        }
+    }
+
+    fun getTsiSettings(): TsiSettings {
+        val raw = prefs.getString(KEY_TSI_SETTINGS_JSON, null) ?: return TsiSettings()
+        return runCatching { json.decodeFromString<TsiSettings>(raw).validated() }
+            .getOrElse { TsiSettings() }
+    }
+
+    fun saveTsiSettings(settings: TsiSettings) {
+        val clean = settings.validated()
+        runCatching { json.encodeToString(clean) }.getOrNull()?.let { encoded ->
+            prefs.edit().putString(KEY_TSI_SETTINGS_JSON, encoded).apply()
         }
     }
 }

@@ -3,6 +3,7 @@ package com.siam.dmiatrl.data.network
 import com.siam.dmiatrl.data.model.Candle
 import com.siam.dmiatrl.data.model.CandleWindowMerger
 import com.siam.dmiatrl.data.model.MarketSymbol
+import com.siam.dmiatrl.data.model.OiSample
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -204,6 +205,55 @@ object BinanceParsers {
         var tick = 1.0
         repeat(precision.coerceIn(0, 8)) { tick /= 10.0 }
         return tick
+    }
+
+    @Serializable
+    private data class OpenInterestHistDto(
+        val symbol: String = "",
+        val sumOpenInterest: String = "0",
+        val sumOpenInterestValue: String = "0",
+        val timestamp: Long = 0L
+    )
+
+    @Serializable
+    private data class LiveOpenInterestDto(
+        val symbol: String = "",
+        val openInterest: String = "0",
+        val time: Long = 0L
+    )
+
+    fun parseOpenInterestHist(body: String, fallbackSymbol: String, period: String): List<OiSample> {
+        val dtos = runCatching { json.decodeFromString<List<OpenInterestHistDto>>(body) }
+            .getOrNull() ?: return emptyList()
+        return dtos.mapNotNull { dto ->
+            val oi = dto.sumOpenInterest.toDoubleOrNull() ?: return@mapNotNull null
+            val oiVal = dto.sumOpenInterestValue.toDoubleOrNull() ?: 0.0
+            val sample = OiSample(
+                symbol = dto.symbol.ifEmpty { fallbackSymbol }.uppercase(),
+                periodApi = period,
+                timestampMs = dto.timestamp,
+                openInterestContracts = oi,
+                openInterestValueUsd = oiVal,
+                isLiveSnapshot = false,
+                source = OiSample.BINANCE_OI_SOURCE
+            )
+            sample.takeIf { it.isValid() }
+        }.sortedBy { it.timestampMs }
+    }
+
+    fun parseLiveOpenInterest(body: String, fallbackSymbol: String, period: String): OiSample? {
+        val dto = runCatching { json.decodeFromString<LiveOpenInterestDto>(body) }
+            .getOrNull() ?: return null
+        val oi = dto.openInterest.toDoubleOrNull() ?: return null
+        val sample = OiSample(
+            symbol = dto.symbol.ifEmpty { fallbackSymbol }.uppercase(),
+            periodApi = period,
+            timestampMs = dto.time,
+            openInterestContracts = oi,
+            isLiveSnapshot = true,
+            source = OiSample.BINANCE_LIVE_OI_SOURCE
+        )
+        return sample.takeIf { it.isValid() }
     }
 
     internal fun precisionFromTickSize(tickSize: Double, fallback: Int): Int {
