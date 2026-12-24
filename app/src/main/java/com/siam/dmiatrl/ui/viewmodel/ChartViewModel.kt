@@ -21,6 +21,7 @@ import com.siam.dmiatrl.data.model.OiCoverageState
 import com.siam.dmiatrl.data.model.OiSample
 import com.siam.dmiatrl.data.model.Timeframe
 import com.siam.dmiatrl.data.network.BinanceFuturesApi
+import com.siam.dmiatrl.data.network.BinanceOiPaginator
 import com.siam.dmiatrl.data.network.RateLimitException
 import com.siam.dmiatrl.data.pref.AppPreferences
 import com.siam.dmiatrl.data.repository.MarketDataRepository
@@ -172,8 +173,8 @@ class ChartViewModel(
                     val window = windowState.value
                     recomputeRavvSeries(window, _chromeState.value.ravvSettings)
                     recomputeTsiSeries(window, _chromeState.value.tsiSettings, _oiCoverage.value)
-                    // Refresh OI once per closed candle rollover if key differs
-                    val oiSyncKey = "${key.symbol}_${key.timeframe.apiValue}_${key.lastClosedOpenMs}"
+                    // Refresh / paginate OI when closed candle advances OR older candles are prepended
+                    val oiSyncKey = "${key.symbol}_${key.timeframe.apiValue}_${key.firstOpenMs}_${key.lastClosedOpenMs}"
                     if (oiSyncKey != lastOiKey && key.closedCount > 0 && _chromeState.value.tsiSettings.enabled) {
                         syncOiHistory(key.symbol, key.timeframe, force = false)
                     }
@@ -268,15 +269,28 @@ class ChartViewModel(
             return
         }
 
-        val lastClosedMs = windowState.value.closedCandles.lastOrNull()?.openTimeMs ?: -1L
-        val targetKey = "${cleanSym}_${timeframe.apiValue}_$lastClosedMs"
+        val curWindow = windowState.value
+        val firstOpenMs = curWindow.closedCandles.firstOrNull()?.openTimeMs ?: -1L
+        val lastClosedMs = curWindow.closedCandles.lastOrNull()?.openTimeMs ?: -1L
+        val targetKey = "${cleanSym}_${timeframe.apiValue}_${firstOpenMs}_$lastClosedMs"
         if (!force && targetKey == lastOiKey) return
         lastOiKey = targetKey
 
         oiFetchJob?.cancel()
         oiFetchJob = viewModelScope.launch {
-            // 1. Load cached historical OI immediately
-            val cached = oiCache.loadLatest(cleanSym, period, 500)
+            val nowMs = System.currentTimeMillis()
+            val cutoffMs = OiSample.retentionCutoffMs(nowMs)
+            val oldestNeededMs = firstOpenMs
+            val predatesRetention = oldestNeededMs > 0L && oldestNeededMs < cutoffMs
+
+            // 1. Load cached historical OI covering the active candle window
+            val latestCached = oiCache.loadLatest(cleanSym, period, 1_500)
+            val olderCached = if (oldestNeededMs > 0L && latestCached.isNotEmpty() && latestCached.first().timestampMs > oldestNeededMs) {
+                oiCache.loadBefore(cleanSym, period, latestCached.first().timestampMs, 1_000)
+            } else {
+                emptyList()
+            }
+            val cached = mergeOiSamples(olderCached, latestCached)
             if (cleanSym != _chromeState.value.selectedSymbol || timeframe != _chromeState.value.selectedTimeframe) {
                 return@launch
             }
@@ -286,14 +300,20 @@ class ChartViewModel(
                     timeframe = timeframe,
                     status = OiAvailabilityStatus.PARTIAL,
                     samples = cached,
-                    message = "Loaded ${cached.size} cached OI samples"
+                    message = if (predatesRetention) {
+                        "Loaded ${cached.size} cached OI samples · predates 30d retention"
+                    } else {
+                        "Loaded ${cached.size} cached OI samples"
+                    },
+                    predates30dRetention = predatesRetention
                 )
             } else {
                 _oiCoverage.value = OiCoverageState(
                     symbol = cleanSym,
                     timeframe = timeframe,
                     status = OiAvailabilityStatus.LOADING,
-                    message = "Fetching Binance openInterestHist ($period)…"
+                    message = "Fetching Binance openInterestHist ($period)…",
+                    predates30dRetention = predatesRetention
                 )
             }
 
@@ -301,38 +321,68 @@ class ChartViewModel(
                 _oiCoverage.update {
                     it.copy(
                         status = if (cached.isEmpty()) OiAvailabilityStatus.OFFLINE else OiAvailabilityStatus.PARTIAL,
-                        message = if (cached.isEmpty()) "Offline — no cached OI" else "Offline — cached OI (${cached.size} bars)"
+                        message = if (cached.isEmpty()) {
+                            "Offline — no cached OI"
+                        } else if (predatesRetention) {
+                            "Offline — cached OI (${cached.size} bars) · predates 30d retention"
+                        } else {
+                            "Offline — cached OI (${cached.size} bars)"
+                        },
+                        predates30dRetention = predatesRetention
                     )
                 }
                 return@launch
             }
 
             try {
-                val (remoteHist, liveOi) = coroutineScope {
-                    val histDef = async { api.fetchOpenInterestHist(cleanSym, period, limit = 500) }
+                val paginationTargetMs = if (oldestNeededMs > 0L) oldestNeededMs else cutoffMs
+                val (pagedHist, liveOi) = coroutineScope {
+                    val histDef = async {
+                        BinanceOiPaginator.fetchBackwardToTarget(
+                            oldestNeededMs = paginationTargetMs,
+                            initialEndTimeMs = null,
+                            nowMs = nowMs,
+                            maxPages = BinanceOiPaginator.DEFAULT_MAX_PAGES
+                        ) { limit, endTimeMs ->
+                            api.fetchOpenInterestHist(
+                                symbol = cleanSym,
+                                period = period,
+                                limit = limit,
+                                endTimeMs = endTimeMs
+                            )
+                        }
+                    }
                     val liveDef = async { runCatching { api.fetchLiveOpenInterest(cleanSym, period) }.getOrNull() }
                     histDef.await() to liveDef.await()
                 }
                 if (cleanSym != _chromeState.value.selectedSymbol || timeframe != _chromeState.value.selectedTimeframe) {
                     return@launch
                 }
-                if (remoteHist.isNotEmpty()) {
-                    oiCache.upsertSamples(cleanSym, period, remoteHist)
+                if (pagedHist.samples.isNotEmpty()) {
+                    oiCache.upsertSamples(cleanSym, period, pagedHist.samples)
                     oiCache.pruneExcess(cleanSym, period)
                 }
-                val merged = mergeOiSamples(cached, remoteHist)
+                val merged = mergeOiSamples(cached, pagedHist.samples)
+                val finalPredates = predatesRetention || pagedHist.predates30dRetention
+                val statusMsg = when {
+                    merged.isEmpty() && finalPredates -> "No OI returned — range predates 30d Binance retention"
+                    merged.isEmpty() -> "No OI history returned for $cleanSym $period"
+                    finalPredates -> "Binance openInterestHist ($period, ${pagedHist.pagesFetched}p) · predates 30d retention"
+                    else -> "Binance openInterestHist ($period, ${pagedHist.pagesFetched}p, ~30d retention)"
+                }
                 _oiCoverage.value = OiCoverageState(
                     symbol = cleanSym,
                     timeframe = timeframe,
-                    status = if (merged.isNotEmpty()) OiAvailabilityStatus.AVAILABLE else OiAvailabilityStatus.UNAVAILABLE,
+                    status = when {
+                        merged.isEmpty() -> OiAvailabilityStatus.UNAVAILABLE
+                        finalPredates -> OiAvailabilityStatus.PARTIAL
+                        else -> OiAvailabilityStatus.AVAILABLE
+                    },
                     samples = merged,
                     liveSample = liveOi,
                     lastFetchedMs = System.currentTimeMillis(),
-                    message = if (merged.isNotEmpty()) {
-                        "Binance openInterestHist ($period, ~30d retention)"
-                    } else {
-                        "No OI history returned for $cleanSym $period"
-                    }
+                    message = statusMsg,
+                    predates30dRetention = finalPredates
                 )
             } catch (ce: CancellationException) {
                 throw ce
@@ -340,14 +390,16 @@ class ChartViewModel(
                 _oiCoverage.update {
                     it.copy(
                         status = if (cached.isNotEmpty()) OiAvailabilityStatus.PARTIAL else OiAvailabilityStatus.UNAVAILABLE,
-                        message = rle.message
+                        message = rle.message,
+                        predates30dRetention = predatesRetention
                     )
                 }
             } catch (e: IOException) {
                 _oiCoverage.update {
                     it.copy(
                         status = if (cached.isNotEmpty()) OiAvailabilityStatus.PARTIAL else OiAvailabilityStatus.UNAVAILABLE,
-                        message = e.message ?: "OI fetch failed"
+                        message = e.message ?: "OI fetch failed",
+                        predates30dRetention = predatesRetention
                     )
                 }
             }

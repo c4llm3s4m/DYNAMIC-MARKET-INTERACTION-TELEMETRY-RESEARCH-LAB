@@ -286,6 +286,7 @@ fun ChartScreen(viewModel: ChartViewModel) {
                 bar = activeTsiBar,
                 collapsed = chrome.tsiSettings.collapsed,
                 oiStatus = tsiSeries?.oiStatus,
+                predates30dRetention = tsiSeries?.predates30dRetention == true,
                 onToggleCollapse = {
                     viewModel.updateTsiSettings(chrome.tsiSettings.copy(collapsed = !chrome.tsiSettings.collapsed))
                 }
@@ -617,6 +618,7 @@ private fun TsiReadoutStrip(
     bar: com.siam.dmiatrl.indicator.tsi.TsiBarOutput?,
     collapsed: Boolean,
     oiStatus: com.siam.dmiatrl.data.model.OiAvailabilityStatus?,
+    predates30dRetention: Boolean,
     onToggleCollapse: () -> Unit
 ) {
     val tsiText = bar?.tsi?.let { String.format(java.util.Locale.US, "%.1f%%", it) } ?: "N/A"
@@ -662,8 +664,13 @@ private fun TsiReadoutStrip(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             if (oiStatus != null && oiStatus != com.siam.dmiatrl.data.model.OiAvailabilityStatus.AVAILABLE) {
+                val statusLabel = if (predates30dRetention) {
+                    "${oiStatus.label} (predates 30d retention)"
+                } else {
+                    oiStatus.label
+                }
                 Text(
-                    text = oiStatus.label,
+                    text = statusLabel,
                     style = MaterialTheme.typography.labelSmall,
                     color = WarnAmber
                 )

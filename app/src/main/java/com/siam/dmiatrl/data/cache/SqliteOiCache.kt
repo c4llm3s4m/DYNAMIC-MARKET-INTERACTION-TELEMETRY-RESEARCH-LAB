@@ -77,6 +77,41 @@ class SqliteOiCache(context: Context) :
             rows
         }
 
+    suspend fun loadBefore(
+        symbol: String,
+        period: String,
+        beforeTimestampMs: Long,
+        limit: Int
+    ): List<OiSample> = withContext(Dispatchers.IO) {
+        val safeSym = symbol.trim().uppercase()
+        val safeLimit = limit.coerceIn(1, 2_000)
+        val rows = ArrayList<OiSample>()
+        readableDatabase.rawQuery(
+            """
+            SELECT timestamp_ms, oi_contracts, oi_value_usd
+            FROM $TABLE
+            WHERE symbol = ? AND period = ? AND timestamp_ms < ?
+            ORDER BY timestamp_ms DESC
+            LIMIT ?
+            """.trimIndent(),
+            arrayOf(safeSym, period, beforeTimestampMs.toString(), safeLimit.toString())
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                rows.add(
+                    OiSample(
+                        symbol = safeSym,
+                        periodApi = period,
+                        timestampMs = cursor.getLong(0),
+                        openInterestContracts = cursor.getDouble(1),
+                        openInterestValueUsd = cursor.getDouble(2)
+                    )
+                )
+            }
+        }
+        rows.reverse()
+        rows
+    }
+
     suspend fun upsertSamples(symbol: String, period: String, samples: List<OiSample>) =
         withContext(Dispatchers.IO) {
             val valid = samples.filter { it.isValid() && !it.isLiveSnapshot }

@@ -65,7 +65,8 @@ data class TsiSeriesResult(
     val totalBars: Int,
     val bars: List<TsiBarOutput>,
     val finalizedState: TsiEngineState?,
-    val oiStatusMessage: String? = null
+    val oiStatusMessage: String? = null,
+    val predates30dRetention: Boolean = false
 ) {
     val latestBar: TsiBarOutput?
         get() = bars.lastOrNull()
@@ -276,6 +277,9 @@ class TsiIndicator(
 
             val cadenceMismatch = OiSample.supportedBinancePeriod(timeframe) == null &&
                 s.mode == TsiCalculationMode.RESEARCH_SAFE
+            val predatesRetention = s.mode == TsiCalculationMode.RESEARCH_SAFE &&
+                !cadenceMismatch &&
+                candles.first().openTimeMs < OiSample.retentionCutoffMs(nowMs)
 
             for (candle in candles) {
                 val alignedOi = if (cadenceMismatch) {
@@ -315,6 +319,14 @@ class TsiIndicator(
 
             val derivedMessage = when {
                 cadenceMismatch -> "${timeframe.label} unsupported by Binance openInterestHist (min 5m)"
+                predatesRetention -> {
+                    val base = oiMessage?.takeIf { it.isNotBlank() } ?: "Binance openInterestHist (~30d retention)"
+                    if (base.contains("30d", ignoreCase = true) && base.contains("predates", ignoreCase = true)) {
+                        base
+                    } else {
+                        "$base · predates 30d retention"
+                    }
+                }
                 else -> oiMessage
             }
 
@@ -327,7 +339,8 @@ class TsiIndicator(
                 totalBars = candles.size,
                 bars = outputs,
                 finalizedState = finalizedState,
-                oiStatusMessage = derivedMessage
+                oiStatusMessage = derivedMessage,
+                predates30dRetention = predatesRetention
             )
         }
 

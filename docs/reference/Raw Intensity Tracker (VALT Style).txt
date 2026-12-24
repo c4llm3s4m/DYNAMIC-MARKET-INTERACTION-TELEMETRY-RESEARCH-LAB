@@ -1,0 +1,48 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © c4ll_m3_s4m
+
+//@version=6
+indicator("Raw Intensity Tracker (VALT Style)", overlay=false)
+
+// === Inputs ===
+volSource           = input.string("Full Candle", title="Volatility Source", options=["Body Only", "Full Candle"])
+valtPeriod          = input.int(20, title="Yardstick Lookback (SMA)", minval=1)
+minIntensityFloor   = input.float(1.5, title="Min Execution Floor (%)", tooltip="Absolute minimum candle move % required for execution")
+highIntensityTarget = input.float(2.0, title="High Intensity Target (%)", tooltip="Target single-candle move % for high-conviction surges")
+spikeMultiplier     = input.float(1.8, title="Spike Multiplier (x Yardstick)")
+dropMultiplier      = input.float(0.5, title="Drop Multiplier (x Yardstick)")
+
+// === 1. Core Calculations (Sovereign Absorption Synced) ===
+float rawMovePct = switch volSource
+    "Body Only"   => (math.abs(close - open) / close) * 100.0
+    "Full Candle" => ((high - low) / close) * 100.0
+    => ((high - low) / close) * 100.0
+
+// 20-Period Yardstick SMA (Matches HUD value)
+float rawIntensityYardstick = ta.sma(rawMovePct, valtPeriod)
+
+// === 2. Step-by-Step Trajectory Mechanics (VALT Line Style) ===
+// Checks if current intensity expanded or contracted relative to the prior candle
+bool isIntensityRising = rawMovePct > rawMovePct[1]
+
+// Line Color dynamically reflects trajectory (Teal = Rising/Expanding, Red = Falling/Contracting)
+color lineTrajectoryColor = isIntensityRising ? #00E676 : #FF5252
+
+// === 3. Spike & Drop Warning Logic (Circle Signals) ===
+bool isSpike = (rawMovePct >= highIntensityTarget) or (rawIntensityYardstick > 0 and rawMovePct >= rawIntensityYardstick * spikeMultiplier)
+bool isDrop  = (rawMovePct < minIntensityFloor) or (rawIntensityYardstick > 0 and rawMovePct <= rawIntensityYardstick * dropMultiplier)
+
+// === 4. Plotting (Single-Pane VALT Mechanics) ===
+// Primary Trajectory Line: Tracks candle-by-candle Raw Intensity
+plot(rawMovePct, title="Raw Move Intensity (%)", color=lineTrajectoryColor, linewidth=2)
+
+// Yardstick Baseline Line: Displays the 20-SMA smooth reference
+plot(rawIntensityYardstick, title="Yardstick SMA (%)", color=color.orange, linewidth=2)
+
+// VALT-Style Signal Dots Overlaid Directly on the Intensity Line
+plot(isSpike ? rawMovePct : na, title="Intensity Spike", color=color.green, style=plot.style_circles, linewidth=4)
+plot(isDrop ? rawMovePct : na, title="Intensity Drop / Dwindle", color=color.red, style=plot.style_circles, linewidth=4)
+
+// Reference Threshold Lines
+hline(minIntensityFloor, title="Min Execution Floor (1.5%)", color=color.new(color.yellow, 50), linestyle=hline.style_dashed)
+hline(highIntensityTarget, title="High Intensity Floor (2.0%)", color=color.new(color.green, 50), linestyle=hline.style_dotted)

@@ -1,0 +1,97 @@
+// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © c4ll_m3_s4m
+
+//@version=6
+indicator("TSI", overlay = false)
+
+// --- INPUTS ---
+// 1. Core Volatility Threshold Settings
+i_targetVol     = input.float(1.4, "Solid Trend Target Volatility (%)", group = "VALT Volatility Gate", tooltip = "Minimum average candle move (%) required to unlock 100% TSI output.")
+vol_source      = input.string("Body Only", "Volatility Source", options=["Body Only", "Full Candle"], group = "VALT Volatility Gate")
+valt_period     = input.int(20, "VALT Lookback Period", minval=1, group = "VALT Volatility Gate")
+
+// 2. VWAP Matrix Settings
+i_adxLen        = input.int(14, "ADX Length", group = "VWAP Matrix")
+i_adxThreshold  = input.float(20.0, "ADX Expansion Anchor Level", group = "VWAP Matrix")
+i_zoneAtrMult   = input.float(1.5, "VWAP Upper Band ATR Multiplier", group = "VWAP Matrix")
+
+// 3. Open Interest Settings
+i_oiLookback    = input.int(20, "OI Delta Lookback", group = "OI Delta Settings")
+
+// --- 1. RAW INTENSITY & VALT ENGINE ---
+float raw_move_pct = switch vol_source
+    "Body Only"   => (math.abs(close - open) / close) * 100.0
+    "Full Candle" => ((high - low) / close) * 100.0
+    => (math.abs(close - open) / close) * 100.0
+
+float rawIntensityYardstick = ta.sma(raw_move_pct, valt_period)
+
+// Calculate Volatility Attenuation Scale (0.0 to 1.0)
+// Compares actual average move against target benchmark (e.g. 1.4%)
+float volScaleFactor = math.min(rawIntensityYardstick / i_targetVol, 1.0)
+
+// Candle Relative Intensity Score
+float intensityRatio = rawIntensityYardstick > 0 ? raw_move_pct / rawIntensityYardstick : 0.0
+float intensityScore = math.min(intensityRatio * 50.0, 100.0)
+
+// --- 2. ADX-ANCHORED VWAP BASELINE (30% Weight) ---
+[_, _, adx] = ta.dmi(i_adxLen, i_adxLen)
+bool adxAnchorTrigger = ta.crossover(adx, i_adxThreshold)
+
+float atr14        = ta.atr(14)
+float vwapBaseline = ta.vwap(hlc3, adxAnchorTrigger) 
+float vwapUpper    = vwapBaseline + (atr14 * i_zoneAtrMult)
+
+float vwapScore = close > vwapUpper ? 100.0 : close > vwapBaseline ? 75.0 : 0.0
+
+// --- 3. OI DELTA METRICS (50% Combined Weight) ---
+string oiSymbol = str.format("{0}:{1}_OI", syminfo.prefix, syminfo.ticker)
+float currentOI = request.security(oiSymbol, timeframe.period, close, ignore_invalid_symbol = true)
+float oiDelta   = ta.change(nz(currentOI, close))
+
+float upperBar  = oiDelta > 0 ? oiDelta : 0.0
+float lowerBar  = oiDelta < 0 ? math.abs(oiDelta) : 0.0
+
+// Expansion Velocity Score (30% Weight)
+float upperMA    = ta.sma(upperBar, i_oiLookback)
+float upperScore = upperMA > 0 ? math.min((upperBar / upperMA) * 50.0, 100.0) : 0.0
+
+// Retention Score (20% Weight)
+float sumUpper       = ta.sma(upperBar, i_oiLookback) * i_oiLookback
+float sumLower       = ta.sma(lowerBar, i_oiLookback) * i_oiLookback
+float retentionScore = sumUpper + sumLower > 0 ? 100.0 - math.min((sumLower / (sumUpper + sumLower)) * 100.0, 100.0) : 50.0
+
+// --- 4. FINAL WEIGHTED & VOLATILITY-GATED TSI (%) ---
+// Unattenuated calculation
+float tsiRaw = (vwapScore * 0.30) + (upperScore * 0.30) + (retentionScore * 0.20) + (intensityScore * 0.20)
+
+// Attenuated output: Dead trends with yardstick < target benchmark get scaled down proportional to volatility
+float tsi = tsiRaw * volScaleFactor
+
+// --- PLOTTING ---
+color lineColor = tsi >= 80 ? #00E676 : tsi >= 60 ? #B2FF59 : tsi >= 40 ? #FFEB3B : #FF5252
+plot(tsi, "Trend Strength Line (%)", color = lineColor, linewidth = 3)
+
+// --- HOVER / DATA WINDOW INSPECTION PLOTS ---
+// Displays raw single-candle intensity & raw yardstick in Status Line and Data Window on hover without rendering extra lines in the chart pane
+plot(raw_move_pct, "Raw Candle Intensity (%)", color = color.new(#00ffbb, 100), display = display.status_line + display.data_window)
+plot(rawIntensityYardstick, "Raw Intensity Yardstick (%)", color = color.new(color.orange, 100), display = display.status_line + display.data_window)
+
+// Static Percentage Threshold Levels
+hline(80, "Tier-1 Expansion (80%)", color = color.green, linestyle = hline.style_dashed)
+hline(50, "Neutral (50%)", color = color.gray, linestyle = hline.style_dotted)
+hline(40, "Weak/Exhaustion (40%)", color = color.red, linestyle = hline.style_dashed)
+
+// --- HUD DISPLAY TABLE ---
+var table hud = table.new(position = position.top_right, columns = 2, rows = 3, bgcolor = #111111, border_width = 1, border_color = color.gray)
+if barstate.islast
+    string statusText = tsi >= 80 ? "STRONG EXPANSION" : tsi >= 60 ? "MODERATE" : tsi >= 40 ? "NEUTRAL / CHURN" : "DEAD / EXHAUSTION"
+    
+    table.cell(hud, 0, 0, "TREND STRENGTH", text_color = color.white, text_size = size.small)
+    table.cell(hud, 1, 0, str.format("{0,number,#.#}% ({1})", tsi, statusText), text_color = lineColor, text_size = size.small)
+    
+    table.cell(hud, 0, 1, "RAW INTENSITY", text_color = color.white, text_size = size.small)
+    table.cell(hud, 1, 1, str.format("{0,number,#.##}%", rawIntensityYardstick), text_color = #00ffbb, text_size = size.small)
+    
+    table.cell(hud, 0, 2, "VOL SCALE FACTOR", text_color = color.white, text_size = size.small)
+    table.cell(hud, 1, 2, str.format("{0,number,#.##}x", volScaleFactor), text_color = volScaleFactor == 1.0 ? color.green : color.orange, text_size = size.small)

@@ -119,8 +119,9 @@ fun TsiSettingsSheet(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                        val retentionTag = if (tsiResult.predates30dRetention) " · Predates 30d retention" else ""
                         Text(
-                            text = "${tsiResult.oiStatus.label} · ${tsiResult.oiCoverageBars}/${tsiResult.totalBars} bars (base contracts)",
+                            text = "${tsiResult.oiStatus.label} · ${tsiResult.oiCoverageBars}/${tsiResult.totalBars} bars (base contracts)$retentionTag",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = statusColor
                         )

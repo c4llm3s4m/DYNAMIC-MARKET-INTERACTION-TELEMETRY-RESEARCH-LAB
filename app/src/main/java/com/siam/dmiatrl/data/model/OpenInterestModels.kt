@@ -45,6 +45,11 @@ data class OiSample(
         const val BINANCE_LIVE_OI_SOURCE = "Binance USD-M Futures openInterest"
         const val BOUNDARY_MATCH_TOLERANCE_MS = 2_000L
         const val LIVE_FRESHNESS_MAX_AGE_MS = 120_000L
+        const val MAX_PAGE_LIMIT = 500
+        const val RETENTION_WINDOW_MS = 30L * 86_400_000L
+
+        fun retentionCutoffMs(nowMs: Long = System.currentTimeMillis()): Long =
+            nowMs - RETENTION_WINDOW_MS
 
         /**
          * Timeframes natively supported by Binance `/futures/data/openInterestHist`.
@@ -72,7 +77,8 @@ data class OiCoverageState(
     val lastFetchedMs: Long = 0L,
     val message: String? = null,
     val source: String = OiSample.BINANCE_OI_SOURCE,
-    val unit: OiUnit = OiUnit.BASE_CONTRACTS
+    val unit: OiUnit = OiUnit.BASE_CONTRACTS,
+    val predates30dRetention: Boolean = false
 ) {
     /**
      * Exact bar-boundary lookup map (`openTimeMs -> OiSample`) using documented tolerance.

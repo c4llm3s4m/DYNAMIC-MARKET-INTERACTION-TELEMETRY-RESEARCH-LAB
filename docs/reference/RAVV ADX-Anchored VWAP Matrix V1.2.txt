@@ -1,0 +1,88 @@
+/// This Pine Script® code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © c4ll_m3_s4m
+
+//@version=6
+indicator("RAVV: ADX-Anchored VWAP Matrix V1.2", overlay=true)
+
+// --- 1. INPUTS ---
+adxLen        = input.int(14, "ADX Period")
+adxThreshold  = input.int(25, "Trend Threshold (Sovereignty)")
+showLabels    = input.bool(true, "Show Reset Labels")
+srcInput      = input.source(hlc3, "Price Source (Default: hlc3)")
+
+// Fib-style Deviation Band Multipliers
+mult1         = input.float(1.0, "Inner Band Multiplier (Zone 1)")
+mult2         = input.float(1.618, "Mid Band Multiplier (Zone 2)")
+mult3         = input.float(2.618, "Extreme Band Multiplier (Zone 3)")
+
+// --- 2. ADX LOGIC ---
+[diplus, diminus, adxValue] = ta.dmi(adxLen, adxLen)
+
+// --- 3. ANCHOR LOGIC ---
+trendActive = adxValue >= adxThreshold
+newAnchor   = ta.crossover(adxValue, adxThreshold) // Resets strictly when Trend Starts
+
+// --- 4. VWAP & VOLUME-WEIGHTED VARIANCE CALCULATION ---
+var float vwapSumSrc    = 0.0
+var float vwapSumVol    = 0.0
+var float vwapSumSrcSrc = 0.0 // Tracks squared price * volume for variance
+
+if newAnchor
+    vwapSumSrc    := srcInput * volume
+    vwapSumVol    := volume
+    vwapSumSrcSrc := volume * math.pow(srcInput, 2)
+else if trendActive
+    vwapSumSrc    += srcInput * volume
+    vwapSumVol    += volume
+    vwapSumSrcSrc += volume * math.pow(srcInput, 2)
+else
+    vwapSumSrc    := na
+    vwapSumVol    := na
+    vwapSumSrcSrc := na
+
+// Protection against zero-volume division bugs
+float adxVWAP = vwapSumVol > 0 ? vwapSumSrc / vwapSumVol : na
+
+// Calculate Volume-Weighted Standard Deviation
+float dev = na
+if vwapSumVol > 0
+    float variance = (vwapSumSrcSrc / vwapSumVol) - math.pow(adxVWAP, 2)
+    dev := math.sqrt(math.max(0.0, variance))
+
+// --- 5. THE FIB-DEVIATION MATRIX ZONES ---
+float upper1 = adxVWAP + (dev * mult1)
+float lower1 = adxVWAP - (dev * mult1)
+
+float upper2 = adxVWAP + (dev * mult2)
+float lower2 = adxVWAP - (dev * mult2)
+
+float upper3 = adxVWAP + (dev * mult3)
+float lower3 = adxVWAP - (dev * mult3) // Cleaned to match mult3 symmetric standard
+
+// --- 6. VISUALS & PLOTS ---
+// Main Baseline
+plot(adxVWAP, "Sovereign ADX-VWAP", trendActive ? color.white : na, 2, plot.style_linebr)
+
+// Upper Grid (Short Targets / Exhaustion Zones)
+u1 = plot(trendActive ? upper1 : na, "Upper Zone 1 (1.0)", color.new(#ffaa00, 30), style=plot.style_linebr)
+u2 = plot(trendActive ? upper2 : na, "Upper Zone 2 (1.618)", color.new(#ff5500, 10), style=plot.style_linebr)
+u3 = plot(trendActive ? upper3 : na, "Upper Zone 3 (2.618)", color.new(#ff0000, 0), 2, plot.style_linebr)
+
+// Lower Grid (Long Targets / Value Zones)
+l1 = plot(trendActive ? lower1 : na, "Lower Zone 1 (1.0)", color.new(#00ffaa, 30), style=plot.style_linebr)
+l2 = plot(trendActive ? lower2 : na, "Lower Zone 2 (1.618)", color.new(#00e6ff, 10), style=plot.style_linebr)
+l3 = plot(trendActive ? lower3 : na, "Lower Zone 3 (2.618)", color.new(#0055ff, 0), 2, plot.style_linebr)
+
+// Cloud Fills for visual overextension scanning
+fill(u2, u3, color.new(color.red, 85), title="Short Execution Box")
+fill(l2, l3, color.new(color.blue, 85), title="Long Execution Box")
+
+// Background context coloring based on ADX strength
+barcolor(adxValue > 40 ? color.new(#00e6ff, 0) : adxValue < 20 ? color.new(color.gray, 50) : na)
+
+// Label trigger clean-up
+if showLabels and ta.crossover(adxValue, adxThreshold)
+    label.new(bar_index, high, "TREND START", color=color.new(color.green, 20), style=label.style_label_down, textcolor=color.white, size=size.tiny)
+
+if showLabels and ta.crossunder(adxValue, adxThreshold)
+    label.new(bar_index, high, "TREND END", color=color.new(color.red, 20), style=label.style_label_down, textcolor=color.white, size=size.tiny)
