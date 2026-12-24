@@ -190,15 +190,26 @@ fun CreateVisualBuilderTab(
                                 if (parsed != null) onDraftChange(draft.copy(cooldownScans = parsed))
                                 else if (raw.isEmpty()) onDraftChange(draft.copy(cooldownScans = 0))
                             },
-                            label = { Text("Cooldown scans") },
+                            label = { Text("Cooldown") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
-                            modifier = Modifier.width(130.dp)
+                            modifier = Modifier.width(100.dp)
+                        )
+                        OutlinedTextField(
+                            value = draft.trackOutcomeMinutes.toString(),
+                            onValueChange = { raw ->
+                                val parsed = raw.toIntOrNull()?.coerceIn(1, 1440)
+                                if (parsed != null) onDraftChange(draft.copy(trackOutcomeMinutes = parsed))
+                            },
+                            label = { Text("Outcome min") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.width(116.dp)
                         )
                         OutlinedTextField(
                             value = draft.notes,
                             onValueChange = { onDraftChange(draft.copy(notes = it)) },
-                            label = { Text("Notes (optional)") },
+                            label = { Text("Notes") },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )

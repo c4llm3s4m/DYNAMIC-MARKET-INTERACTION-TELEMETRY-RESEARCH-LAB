@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -42,7 +44,9 @@ import com.siam.dmiatrl.data.model.Timeframe
 import com.siam.dmiatrl.harvester.HarvestSessionConfig
 import com.siam.dmiatrl.harvester.HarvestSessionState
 import com.siam.dmiatrl.harvester.HarvesterStorageStats
+import com.siam.dmiatrl.harvester.OutcomeSummaryStats
 import com.siam.dmiatrl.harvester.RecordedTelemetryEvent
+import com.siam.dmiatrl.harvester.TrackedOutcome
 import com.siam.dmiatrl.rule.ResearchRule
 import com.siam.dmiatrl.rule.RuleRevisionSnapshot
 import com.siam.dmiatrl.rule.RuleSkipSnapshot
@@ -55,27 +59,32 @@ import com.siam.dmiatrl.telemetry.TelemetrySnapshot
 import com.siam.dmiatrl.ui.theme.BearRed
 import com.siam.dmiatrl.ui.theme.BullGreen
 
-enum class RuleStudioTab(val label: String) {
-    CREATE("Create"),
-    MY_RULES("My Rules"),
-    HARVEST("Harvest"),
-    HISTORY("History")
-}
-
-private enum class CreateSubMode(val label: String) {
-    VISUAL("Visual"),
-    JSON("JSON"),
-    HISTORY("History")
-}
-
 /**
- * Integrated 4-section **Rule Studio** dialog sheet designed to stay crisp and resizable
- * on Xiaomi Pad 6 portrait and `sw600dp+` tablet configurations.
+ * Matches PerpRadarScanner's **Rules & Telemetry Harvester** 4-tab layout:
+ * - **Rules** (saved rules + `+ Create Rule` opening the 3-mode creator: Visual | JSON | Seed from History)
+ * - **Events** (live trigger feed)
+ * - **Outcomes** (forward outcome tracker with 10-column trajectory timeline)
+ * - **ML Harvest** (unconditional harvest controls, sessions, storage, pruning & export)
  */
+enum class RuleStudioTab(val label: String) {
+    RULES("Rules"),
+    EVENTS("Events"),
+    OUTCOMES("Outcomes"),
+    ML_HARVEST("ML Harvest")
+}
+
+enum class CreateSubMode(val label: String) {
+    VISUAL("Visual Builder"),
+    JSON("JSON Editor"),
+    HISTORY("Seed from History")
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RuleStudioSheet(
     initialTab: RuleStudioTab,
+    initialOpenCreator: Boolean = false,
+    initialCreateMode: CreateSubMode = CreateSubMode.VISUAL,
     initialDraft: ResearchRule,
     currentSymbol: String,
     currentTimeframe: Timeframe,
@@ -85,6 +94,8 @@ fun RuleStudioSheet(
     chartSnapshots: List<SavedChartSnapshot>,
     ruleEvents: List<RecordedTelemetryEvent>,
     independentObs: List<RecordedTelemetryEvent>,
+    outcomes: List<TrackedOutcome>,
+    outcomeSummary: OutcomeSummaryStats,
     sessions: List<HarvestSessionState>,
     storageStats: HarvesterStorageStats,
     skipSnapshots: Map<String, RuleSkipSnapshot> = emptyMap(),
@@ -106,13 +117,18 @@ fun RuleStudioSheet(
     onPruneIndependent: (Int) -> Unit,
     onExportCsv: () -> Unit,
     onExportJson: () -> Unit,
+    onCopyOutcomesCsv: (String) -> Unit,
+    onShareOutcomesCsv: (String) -> Unit,
+    onSaveTrajectories: () -> Unit,
+    onClearResolvedOutcomes: () -> Unit,
     onToggleSymTf: () -> Unit,
     onSetDateFilterDays: (Int) -> Unit,
     onImportCsvZip: () -> Unit,
     onDismiss: () -> Unit
 ) {
     var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
-    var createMode by remember { mutableStateOf(CreateSubMode.VISUAL) }
+    var showCreator by remember(initialOpenCreator) { mutableStateOf(initialOpenCreator) }
+    var createMode by remember(initialCreateMode) { mutableStateOf(initialCreateMode) }
     var draft by remember(initialDraft) { mutableStateOf(initialDraft) }
     var editingExistingId by remember(initialDraft) {
         mutableStateOf(rules.firstOrNull { it.id == initialDraft.id }?.id)
@@ -126,7 +142,7 @@ fun RuleStudioSheet(
     }
 
     Dialog(
-        onDismissRequest = { if (dirty) confirmDiscard = true else onDismiss() },
+        onDismissRequest = { if (dirty && showCreator) confirmDiscard = true else onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
@@ -148,7 +164,7 @@ fun RuleStudioSheet(
                 ) {
                     Column {
                         Text(
-                            text = "Rule Studio",
+                            text = if (showCreator) "Create / Edit Rule" else "Rules & Telemetry Harvester",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                         )
                         Text(
@@ -157,17 +173,24 @@ fun RuleStudioSheet(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    IconButton(onClick = { if (dirty) confirmDiscard = true else onDismiss() }) {
+                    IconButton(onClick = { if (dirty && showCreator) confirmDiscard = true else onDismiss() }) {
                         Icon(Icons.Default.Close, contentDescription = "Close Rule Studio")
                     }
                 }
 
-                // 4 Main Tabs
+                // 4 PerpRadarScanner-parity tabs
                 PrimaryTabRow(selectedTabIndex = activeTab.ordinal) {
                     RuleStudioTab.entries.forEach { tab ->
                         Tab(
-                            selected = activeTab == tab,
-                            onClick = { activeTab = tab },
+                            selected = activeTab == tab && !showCreator,
+                            onClick = {
+                                if (showCreator && dirty) {
+                                    confirmDiscard = true
+                                } else {
+                                    showCreator = false
+                                    activeTab = tab
+                                }
+                            },
                             text = {
                                 Text(
                                     text = tab.label,
@@ -180,51 +203,73 @@ fun RuleStudioSheet(
                 }
 
                 Box(modifier = Modifier.weight(1f)) {
-                    when (activeTab) {
-                        RuleStudioTab.CREATE -> {
-                            Column(modifier = Modifier.fillMaxSize()) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    CreateSubMode.entries.forEach { m ->
-                                        FilterChip(
-                                            selected = createMode == m,
-                                            onClick = {
-                                                if (m == CreateSubMode.HISTORY) {
-                                                    activeTab = RuleStudioTab.HISTORY
-                                                } else {
-                                                    createMode = m
-                                                }
-                                            },
-                                            label = { Text(m.label, style = MaterialTheme.typography.labelSmall) }
-                                        )
-                                    }
+                    if (showCreator && activeTab == RuleStudioTab.RULES) {
+                        // 3-Mode Rule Creator (Visual Builder | JSON Editor | Seed from History)
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                IconButton(onClick = {
+                                    if (dirty) confirmDiscard = true else showCreator = false
+                                }) {
+                                    Icon(Icons.Default.ArrowBack, contentDescription = "Back to Rules")
                                 }
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
-                                Box(modifier = Modifier.weight(1f)) {
-                                    when (createMode) {
-                                        CreateSubMode.VISUAL, CreateSubMode.HISTORY -> CreateVisualBuilderTab(
-                                            draft = draft,
-                                            currentSymbol = currentSymbol,
-                                            currentTimeframe = currentTimeframe,
-                                            validationIssues = validation.issues,
-                                            onDraftChange = {
-                                                draft = it
-                                                dirty = true
-                                            }
-                                        )
-                                        CreateSubMode.JSON -> CreateJsonEditorTab(
-                                            draft = draft,
-                                            onApplyValidRule = {
-                                                draft = it
-                                                dirty = true
-                                            }
-                                        )
-                                    }
+                                CreateSubMode.entries.forEach { m ->
+                                    FilterChip(
+                                        selected = createMode == m,
+                                        onClick = { createMode = m },
+                                        label = { Text(m.label, style = MaterialTheme.typography.labelSmall) }
+                                    )
                                 }
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                            Box(modifier = Modifier.weight(1f)) {
+                                when (createMode) {
+                                    CreateSubMode.VISUAL -> CreateVisualBuilderTab(
+                                        draft = draft,
+                                        currentSymbol = currentSymbol,
+                                        currentTimeframe = currentTimeframe,
+                                        validationIssues = validation.issues,
+                                        onDraftChange = {
+                                            draft = it
+                                            dirty = true
+                                        }
+                                    )
+                                    CreateSubMode.JSON -> CreateJsonEditorTab(
+                                        draft = draft,
+                                        onApplyValidRule = {
+                                            draft = it
+                                            dirty = true
+                                        }
+                                    )
+                                    CreateSubMode.HISTORY -> HistoryTab(
+                                        currentSymbol = currentSymbol,
+                                        currentTimeframe = currentTimeframe,
+                                        scannerHistory = scannerHistory,
+                                        chartSnapshots = chartSnapshots,
+                                        ruleEvents = ruleEvents,
+                                        independentObs = independentObs,
+                                        filterBySymTf = filterBySymTf,
+                                        dateFilterDays = dateFilterDays,
+                                        importProgress = importProgress,
+                                        lastImportSummary = lastImportSummary,
+                                        onToggleSymTf = onToggleSymTf,
+                                        onSetDateFilterDays = onSetDateFilterDays,
+                                        onImportCsvZip = onImportCsvZip,
+                                        onSeedRuleFromRows = { seeded ->
+                                            draft = seeded
+                                            editingExistingId = null
+                                            dirty = true
+                                            createMode = CreateSubMode.VISUAL
+                                        }
+                                    )
+                                }
+                            }
+                            if (createMode != CreateSubMode.HISTORY) {
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                                 Row(
                                     modifier = Modifier
@@ -244,16 +289,14 @@ fun RuleStudioSheet(
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         OutlinedButton(onClick = {
-                                            if (dirty) confirmDiscard = true else onDismiss()
-                                        }) {
-                                            Text("Cancel")
-                                        }
+                                            if (dirty) confirmDiscard = true else showCreator = false
+                                        }) { Text("Cancel") }
                                         Button(
                                             onClick = {
                                                 val allowUpdate = editingExistingId != null && editingExistingId == draft.id
                                                 onSaveRule(draft, allowUpdate)
                                                 dirty = false
-                                                activeTab = RuleStudioTab.MY_RULES
+                                                showCreator = false
                                             },
                                             enabled = validation.isValid
                                         ) {
@@ -264,75 +307,102 @@ fun RuleStudioSheet(
                                 }
                             }
                         }
-
-                        RuleStudioTab.MY_RULES -> MyRulesTab(
-                            rules = rules,
-                            eventCountsByRuleId = eventCountsByRuleId,
-                            skipSnapshots = skipSnapshots,
-                            onEditRule = { rule ->
-                                draft = rule
-                                editingExistingId = rule.id
-                                dirty = false
-                                createMode = CreateSubMode.VISUAL
-                                activeTab = RuleStudioTab.CREATE
-                            },
-                            onToggleEnabled = onToggleRuleEnabled,
-                            onDuplicateRule = onDuplicateRule,
-                            onDeleteRule = onDeleteRule,
-                            onLoadRevisions = onLoadRevisions,
-                            onOpenCreate = {
-                                draft = ResearchRule(
-                                    symbolScope = currentSymbol,
-                                    timeframeScope = currentTimeframe
-                                )
-                                editingExistingId = null
-                                dirty = false
-                                createMode = CreateSubMode.VISUAL
-                                activeTab = RuleStudioTab.CREATE
+                    } else {
+                        when (activeTab) {
+                            RuleStudioTab.RULES -> {
+                                Column(modifier = Modifier.fillMaxSize()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Button(
+                                            onClick = {
+                                                draft = ResearchRule(
+                                                    symbolScope = currentSymbol,
+                                                    timeframeScope = currentTimeframe
+                                                )
+                                                editingExistingId = null
+                                                dirty = false
+                                                createMode = CreateSubMode.VISUAL
+                                                showCreator = true
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(Icons.Default.Add, contentDescription = null)
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Create Rule")
+                                        }
+                                        OutlinedButton(onClick = {
+                                            createMode = CreateSubMode.HISTORY
+                                            showCreator = true
+                                        }) {
+                                            Text("History / Import", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                                    MyRulesTab(
+                                        rules = rules,
+                                        eventCountsByRuleId = eventCountsByRuleId,
+                                        skipSnapshots = skipSnapshots,
+                                        onEditRule = { rule ->
+                                            draft = rule
+                                            editingExistingId = rule.id
+                                            dirty = false
+                                            createMode = CreateSubMode.VISUAL
+                                            showCreator = true
+                                        },
+                                        onToggleEnabled = onToggleRuleEnabled,
+                                        onDuplicateRule = onDuplicateRule,
+                                        onDeleteRule = onDeleteRule,
+                                        onLoadRevisions = onLoadRevisions,
+                                        onOpenCreate = {
+                                            draft = ResearchRule(
+                                                symbolScope = currentSymbol,
+                                                timeframeScope = currentTimeframe
+                                            )
+                                            editingExistingId = null
+                                            dirty = false
+                                            createMode = CreateSubMode.VISUAL
+                                            showCreator = true
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                             }
-                        )
 
-                        RuleStudioTab.HARVEST -> HarvestTab(
-                            currentSymbol = currentSymbol,
-                            currentTimeframe = currentTimeframe,
-                            hasLiveTelemetry = hasLiveTelemetry,
-                            rules = rules,
-                            sessions = sessions,
-                            storageStats = storageStats,
-                            skipSnapshots = skipSnapshots,
-                            diskLowWarning = diskLowWarning,
-                            lastNotice = harvesterNotice,
-                            onCaptureNow = onCaptureNow,
-                            onStartCaptureWhen = onStartCaptureWhen,
-                            onStartIndependent = onStartIndependent,
-                            onStopSession = onStopSession,
-                            onPruneIndependent = onPruneIndependent,
-                            onExportCsv = onExportCsv,
-                            onExportJson = onExportJson
-                        )
+                            RuleStudioTab.EVENTS -> EventsTab(events = ruleEvents)
 
-                        RuleStudioTab.HISTORY -> HistoryTab(
-                            currentSymbol = currentSymbol,
-                            currentTimeframe = currentTimeframe,
-                            scannerHistory = scannerHistory,
-                            chartSnapshots = chartSnapshots,
-                            ruleEvents = ruleEvents,
-                            independentObs = independentObs,
-                            filterBySymTf = filterBySymTf,
-                            dateFilterDays = dateFilterDays,
-                            importProgress = importProgress,
-                            lastImportSummary = lastImportSummary,
-                            onToggleSymTf = onToggleSymTf,
-                            onSetDateFilterDays = onSetDateFilterDays,
-                            onImportCsvZip = onImportCsvZip,
-                            onSeedRuleFromRows = { seeded ->
-                                draft = seeded
-                                editingExistingId = null
-                                dirty = true
-                                createMode = CreateSubMode.VISUAL
-                                activeTab = RuleStudioTab.CREATE
-                            }
-                        )
+                            RuleStudioTab.OUTCOMES -> OutcomesTab(
+                                outcomes = outcomes,
+                                summary = outcomeSummary,
+                                onCopyCsv = onCopyOutcomesCsv,
+                                onShareCsv = onShareOutcomesCsv,
+                                onSaveTrajectories = onSaveTrajectories,
+                                onClearResolved = onClearResolvedOutcomes
+                            )
+
+                            RuleStudioTab.ML_HARVEST -> HarvestTab(
+                                currentSymbol = currentSymbol,
+                                currentTimeframe = currentTimeframe,
+                                hasLiveTelemetry = hasLiveTelemetry,
+                                rules = rules,
+                                sessions = sessions,
+                                storageStats = storageStats,
+                                skipSnapshots = skipSnapshots,
+                                diskLowWarning = diskLowWarning,
+                                lastNotice = harvesterNotice,
+                                onCaptureNow = onCaptureNow,
+                                onStartCaptureWhen = onStartCaptureWhen,
+                                onStartIndependent = onStartIndependent,
+                                onStopSession = onStopSession,
+                                onPruneIndependent = onPruneIndependent,
+                                onExportCsv = onExportCsv,
+                                onExportJson = onExportJson
+                            )
+                        }
                     }
                 }
             }
@@ -348,7 +418,7 @@ fun RuleStudioSheet(
                 TextButton(onClick = {
                     confirmDiscard = false
                     dirty = false
-                    onDismiss()
+                    showCreator = false
                 }) { Text("Discard", color = BearRed) }
             },
             dismissButton = {

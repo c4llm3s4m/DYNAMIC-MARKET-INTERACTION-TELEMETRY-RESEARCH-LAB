@@ -77,6 +77,10 @@ import com.siam.dmiatrl.ui.components.RawIntensitySettingsSheet
 import com.siam.dmiatrl.ui.components.SymbolSearchSheet
 import com.siam.dmiatrl.ui.components.TelemetryLabSheet
 import com.siam.dmiatrl.ui.components.TsiSettingsSheet
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import com.siam.dmiatrl.ui.rules.CreateSubMode
 import com.siam.dmiatrl.ui.rules.RuleStudioSheet
 import com.siam.dmiatrl.ui.rules.RuleStudioTab
 import com.siam.dmiatrl.ui.theme.BearRed
@@ -116,6 +120,8 @@ fun ChartScreen(viewModel: ChartViewModel) {
     val harvesterStorageStats by viewModel.harvesterStorageStats.collectAsStateWithLifecycle()
     val harvesterSkipSnapshots by viewModel.harvesterSkipSnapshots.collectAsStateWithLifecycle()
     val harvesterDiskLowWarning by viewModel.harvesterDiskLowWarning.collectAsStateWithLifecycle()
+    val outcomes by viewModel.outcomes.collectAsStateWithLifecycle()
+    val outcomeSummary by viewModel.outcomeSummary.collectAsStateWithLifecycle()
     val harvesterNotice by viewModel.harvesterNotice.collectAsStateWithLifecycle()
     val filterBySymTf by viewModel.filterHistoryBySymbolTf.collectAsStateWithLifecycle()
     val dateFilterDays by viewModel.historyDateFilterDays.collectAsStateWithLifecycle()
@@ -130,6 +136,8 @@ fun ChartScreen(viewModel: ChartViewModel) {
     var showRitSheet by remember { mutableStateOf(false) }
     var showTelemetryLab by remember { mutableStateOf(false) }
     var ruleStudioOpenTab by remember { mutableStateOf<RuleStudioTab?>(null) }
+    var ruleStudioOpenCreator by remember { mutableStateOf(false) }
+    var ruleStudioCreateMode by remember { mutableStateOf(CreateSubMode.VISUAL) }
 
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -154,6 +162,13 @@ fun ChartScreen(viewModel: ChartViewModel) {
     ) { uri ->
         if (uri != null) {
             context.contentResolver.openOutputStream(uri)?.let { viewModel.exportHarvesterJson(it) }
+        }
+    }
+    val exportTrajectoriesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            context.contentResolver.openOutputStream(uri)?.let { viewModel.exportTrajectoriesJson(it) }
         }
     }
 
@@ -191,7 +206,8 @@ fun ChartScreen(viewModel: ChartViewModel) {
             onOpenSymbolPicker = { showSymbolSheet = true },
             onOpenRuleStudio = {
                 viewModel.refreshRulesAndHarvester()
-                ruleStudioOpenTab = RuleStudioTab.CREATE
+                ruleStudioOpenCreator = false
+                ruleStudioOpenTab = RuleStudioTab.RULES
             },
             onOpenTelemetryLab = { showTelemetryLab = true },
             onToggleTheme = { viewModel.toggleTheme() },
@@ -403,11 +419,15 @@ fun ChartScreen(viewModel: ChartViewModel) {
             onSaveSnapshot = { viewModel.saveActiveSelectionObservation() },
             onCreateRule = {
                 viewModel.refreshRulesAndHarvester()
-                ruleStudioOpenTab = RuleStudioTab.CREATE
+                ruleStudioOpenCreator = true
+                ruleStudioCreateMode = CreateSubMode.VISUAL
+                ruleStudioOpenTab = RuleStudioTab.RULES
             },
             onInspectHistory = {
                 viewModel.refreshRulesAndHarvester()
-                ruleStudioOpenTab = RuleStudioTab.HISTORY
+                ruleStudioOpenCreator = true
+                ruleStudioCreateMode = CreateSubMode.HISTORY
+                ruleStudioOpenTab = RuleStudioTab.RULES
             }
         )
     }
@@ -467,6 +487,8 @@ fun ChartScreen(viewModel: ChartViewModel) {
         }
         RuleStudioSheet(
             initialTab = openTab,
+            initialOpenCreator = ruleStudioOpenCreator,
+            initialCreateMode = ruleStudioCreateMode,
             initialDraft = seedDraft,
             currentSymbol = chrome.selectedSymbol,
             currentTimeframe = chrome.selectedTimeframe,
@@ -476,6 +498,8 @@ fun ChartScreen(viewModel: ChartViewModel) {
             chartSnapshots = chartSnapshots,
             ruleEvents = ruleEvents,
             independentObs = independentObs,
+            outcomes = outcomes,
+            outcomeSummary = outcomeSummary,
             sessions = harvestSessions,
             storageStats = harvesterStorageStats,
             skipSnapshots = harvesterSkipSnapshots,
@@ -497,12 +521,29 @@ fun ChartScreen(viewModel: ChartViewModel) {
             onPruneIndependent = { days -> viewModel.pruneIndependentHarvest(days) },
             onExportCsv = { exportCsvLauncher.launch("dmiatrl_harvester_export.csv") },
             onExportJson = { exportJsonLauncher.launch("dmiatrl_harvester_export.json") },
+            onCopyOutcomesCsv = { csv ->
+                val cm = context.getSystemService(ClipboardManager::class.java)
+                cm?.setPrimaryClip(ClipData.newPlainText("DMIATRL Outcomes CSV", csv))
+            },
+            onShareOutcomesCsv = { csv ->
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/csv"
+                    putExtra(Intent.EXTRA_SUBJECT, "DMIATRL Outcomes CSV")
+                    putExtra(Intent.EXTRA_TEXT, csv)
+                }
+                context.startActivity(Intent.createChooser(send, "Share Outcomes CSV"))
+            },
+            onSaveTrajectories = { exportTrajectoriesLauncher.launch("dmiatrl_trajectories.json") },
+            onClearResolvedOutcomes = { viewModel.clearResolvedOutcomes() },
             onToggleSymTf = { viewModel.toggleHistoryFilterSymbolTf() },
             onSetDateFilterDays = { viewModel.setHistoryDateFilterDays(it) },
             onImportCsvZip = {
                 importLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "application/zip", "*/*"))
             },
-            onDismiss = { ruleStudioOpenTab = null }
+            onDismiss = {
+                ruleStudioOpenCreator = false
+                ruleStudioOpenTab = null
+            }
         )
     }
 }

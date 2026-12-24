@@ -221,6 +221,8 @@ class ChartViewModel(
     val harvesterStorageStats: StateFlow<HarvesterStorageStats> = harvesterCoordinator.storageStats
     val harvesterSkipSnapshots: StateFlow<Map<String, com.siam.dmiatrl.rule.RuleSkipSnapshot>> = harvesterCoordinator.skipSnapshots
     val harvesterDiskLowWarning: StateFlow<String?> = harvesterCoordinator.diskLowWarning
+    val outcomes: StateFlow<List<com.siam.dmiatrl.harvester.TrackedOutcome>> = harvesterCoordinator.outcomes
+    val outcomeSummary: StateFlow<com.siam.dmiatrl.harvester.OutcomeSummaryStats> = harvesterCoordinator.outcomeSummary
     val harvesterNotice: StateFlow<String?> = harvesterCoordinator.lastNotice
 
     // Full tunable Card 1–9 + VALT telemetry state
@@ -1304,6 +1306,24 @@ class ChartViewModel(
             } catch (e: Exception) {
                 _chromeState.update { it.copy(statusNotice = "JSON export failed: ${e.message}") }
             }
+        }
+    }
+
+    fun exportTrajectoriesJson(out: OutputStream) {
+        viewModelScope.launch {
+            try {
+                val rows = out.use { harvesterCoordinator.exportTrajectoriesJson(it) }
+                _chromeState.update { it.copy(statusNotice = "Saved $rows outcome trajectory(s) to JSON") }
+            } catch (e: Exception) {
+                _chromeState.update { it.copy(statusNotice = "Trajectory export failed: ${e.message}") }
+            }
+        }
+    }
+
+    fun clearResolvedOutcomes() {
+        viewModelScope.launch {
+            val count = harvesterCoordinator.clearResolvedOutcomes()
+            _chromeState.update { it.copy(statusNotice = "Cleared $count resolved/interrupted outcome(s)") }
         }
     }
 

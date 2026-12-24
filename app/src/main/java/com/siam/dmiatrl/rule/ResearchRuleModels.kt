@@ -146,6 +146,7 @@ data class ResearchRule(
     val symbolScope: String? = null,
     val timeframeScope: Timeframe? = null,
     val cooldownScans: Int = 3,
+    val trackOutcomeMinutes: Int = 60,
     val rootLogic: RuleLogicOp = RuleLogicOp.AND,
     val groups: List<RuleConditionGroup> = listOf(RuleConditionGroup(id = "grp-1", logic = RuleLogicOp.AND)),
     val provenance: RuleAnchorProvenance? = null,

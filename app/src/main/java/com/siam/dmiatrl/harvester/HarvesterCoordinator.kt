@@ -76,11 +76,18 @@ class HarvesterCoordinator(
     private val _lastNotice = MutableStateFlow<String?>(null)
     val lastNotice: StateFlow<String?> = _lastNotice.asStateFlow()
 
+    private val _outcomes = MutableStateFlow<List<TrackedOutcome>>(emptyList())
+    val outcomes: StateFlow<List<TrackedOutcome>> = _outcomes.asStateFlow()
+
+    private val _outcomeSummary = MutableStateFlow(OutcomeSummaryStats())
+    val outcomeSummary: StateFlow<OutcomeSummaryStats> = _outcomeSummary.asStateFlow()
+
     // Bounded per-(symbol, timeframe) ring buffer for lookback + pre-trigger context.
     private val ringBuffers = ConcurrentHashMap<String, ArrayDeque<RingEntry>>()
     private val cooldownRemaining = ConcurrentHashMap<String, Int>()
     private val lastIndependentCaptureMs = ConcurrentHashMap<String, Long>()
     private val activePostCollectors = ConcurrentHashMap<String, RecordedTelemetryEvent>()
+    private val activeOutcomes = ConcurrentHashMap<String, TrackedOutcome>()
 
     // Immutable pinned rule snapshots keyed by sessionId so edits never mutate running sessions.
     private val pinnedSessionRules = ConcurrentHashMap<String, ResearchRule>()
@@ -97,6 +104,9 @@ class HarvesterCoordinator(
         _sessions.value = loaded
         _storageStats.value = store.getStorageStats()
         _skipSnapshots.value = skipTracker.allSnapshots()
+        val allOutcomes = store.listOutcomes(limit = 300)
+        _outcomes.value = allOutcomes
+        _outcomeSummary.value = OutcomeMath.computeSummary(allOutcomes)
     }
 
     fun clearNotice() {
@@ -302,6 +312,48 @@ class HarvesterCoordinator(
             scope.launch { store.upsertRuleEvent(updated) }
         }
 
+        // 1b. Update every PENDING forward outcome for this (symbol, tf): rawReturnPct, edge, MFE, MAE, expiry.
+        val matchingOutcomes = activeOutcomes.values.filter {
+            it.status == OutcomeStatus.PENDING && it.symbol == state.symbol && it.timeframe == state.timeframe
+        }
+        val livePriceNow = nums["scanner.livePrice"] ?: state.card45.markPrice ?: 0.0
+        for (o in matchingOutcomes) {
+            val nextPostOffset = o.postCount + 1
+            val pt = buildOutcomePoint(
+                outcomeId = o.outcomeId,
+                stepOffset = nextPostOffset,
+                timestampMs = symbolCapturedAtMs,
+                barOpenTimeMs = state.barOpenTimeMs,
+                isClosed = verifiedClosed,
+                price = livePriceNow,
+                nums = nums,
+                enums = enums,
+                bools = bools
+            )
+            val rawRet = OutcomeMath.computeRawReturnPct(o.entryPrice, livePriceNow)
+            val edge = OutcomeMath.computeDirectionalEdgePct(o.direction, rawRet)
+            val nextMfe = OutcomeMath.updatedMfe(o.mfePct, edge)
+            val nextMae = OutcomeMath.updatedMae(o.maePct, edge)
+            val expired = symbolCapturedAtMs >= o.expiresAtMs
+            val updatedOutcome = o.copy(
+                status = if (expired) OutcomeStatus.RESOLVED else OutcomeStatus.PENDING,
+                resolvedAtMs = if (expired) symbolCapturedAtMs else null,
+                currentPrice = if (livePriceNow > 0.0) livePriceNow else o.currentPrice,
+                exitPrice = if (expired) livePriceNow else null,
+                rawReturnPct = rawRet,
+                directionalEdgePct = edge,
+                mfePct = nextMfe,
+                maePct = nextMae,
+                postCount = nextPostOffset
+            )
+            if (expired) activeOutcomes.remove(o.outcomeId) else activeOutcomes[o.outcomeId] = updatedOutcome
+            scope.launch {
+                store.upsertOutcomeScanPoint(pt)
+                store.upsertOutcomeHeader(updatedOutcome)
+                if (expired) refreshState()
+            }
+        }
+
         // 2. Evaluate RUNNING sessions against priorFrames (strictly NO self-lookback).
         val running = _sessions.value.filter { it.status == HarvestSessionStatus.RUNNING }
         val activeRingCap = (running.maxOfOrNull { it.config.maxRamBufferPoints }
@@ -433,6 +485,71 @@ class HarvesterCoordinator(
                                 store.upsertSession(
                                     session.copy(recordedCount = session.recordedCount + 1, updatedAtMs = symbolCapturedAtMs)
                                 )
+
+                                // Seed forward TrackedOutcome + t-pre..t-1 + t0 scan points immediately!
+                                val outcomeId = "out-${UUID.randomUUID().toString().take(12)}"
+                                val trackMins = ruleSnap.trackOutcomeMinutes.coerceIn(1, 1440)
+                                val entryPx = nums["scanner.livePrice"] ?: state.card45.markPrice ?: 0.0
+                                val preSlice = priorEntries.takeLast(session.config.preTriggerPoints)
+                                val preOutcomePts = preSlice.mapIndexed { idx, entry ->
+                                    val offset = idx - preSlice.size
+                                    buildOutcomePoint(
+                                        outcomeId = outcomeId,
+                                        stepOffset = offset,
+                                        timestampMs = entry.frame.timestampMs,
+                                        barOpenTimeMs = entry.barOpenTimeMs,
+                                        isClosed = entry.isClosed,
+                                        price = entry.frame.getNumeric("scanner.livePrice") ?: 0.0,
+                                        nums = entry.frame.numericValues,
+                                        enums = entry.frame.enumValues,
+                                        bools = entry.frame.booleanValues
+                                    )
+                                }
+                                val t0Point = buildOutcomePoint(
+                                    outcomeId = outcomeId,
+                                    stepOffset = 0,
+                                    timestampMs = symbolCapturedAtMs,
+                                    barOpenTimeMs = state.barOpenTimeMs,
+                                    isClosed = verifiedClosed,
+                                    price = entryPx,
+                                    nums = nums,
+                                    enums = enums,
+                                    bools = bools
+                                )
+                                val matchedSummary = ruleSnap.groups
+                                    .flatMap { it.conditions }
+                                    .filter { it.enabled }
+                                    .take(4)
+                                    .joinToString(" · ") { c ->
+                                        val target = c.numericValue ?: c.enumValue ?: c.booleanValue ?: "${c.minValue}..${c.maxValue}"
+                                        "${c.fieldId.substringAfterLast('.')} ${c.operator.symbol} $target"
+                                    }
+                                val newOutcome = TrackedOutcome(
+                                    outcomeId = outcomeId,
+                                    eventId = ev.eventId,
+                                    ruleId = rId,
+                                    ruleRevision = rev,
+                                    ruleName = ruleSnap.name,
+                                    direction = ruleSnap.direction,
+                                    symbol = state.symbol,
+                                    timeframe = state.timeframe,
+                                    status = OutcomeStatus.PENDING,
+                                    triggeredAtMs = symbolCapturedAtMs,
+                                    expiresAtMs = symbolCapturedAtMs + (trackMins.toLong() * 60_000L),
+                                    trackOutcomeMinutes = trackMins,
+                                    entryPrice = entryPx,
+                                    currentPrice = entryPx,
+                                    preCount = preOutcomePts.size,
+                                    postCount = 0,
+                                    configTag = state.configTag,
+                                    missingFields = missing,
+                                    matchedSummary = matchedSummary
+                                )
+                                for (pt in preOutcomePts) store.upsertOutcomeScanPoint(pt)
+                                store.upsertOutcomeScanPoint(t0Point)
+                                store.upsertOutcomeHeader(newOutcome)
+                                activeOutcomes[outcomeId] = newOutcome
+
                                 _lastNotice.value = "Rule triggered: '${ruleSnap.name}' (pinned rev $rev) on ${state.symbol}"
                             }
                         }
@@ -449,9 +566,60 @@ class HarvesterCoordinator(
         }
     }
 
+    suspend fun clearResolvedOutcomes(): Int {
+        val count = store.clearResolvedAndInterruptedOutcomes()
+        refreshState()
+        return count
+    }
+
     suspend fun exportCsv(out: OutputStream): Int = store.exportEventsCsv(out)
 
     suspend fun exportJson(out: OutputStream): Int = store.exportEventsJson(out)
+
+    suspend fun exportOutcomesCsv(out: OutputStream): Int = store.exportOutcomesCsv(out)
+
+    suspend fun exportTrajectoriesJson(out: OutputStream): Int = store.exportTrajectoriesJson(out)
+
+    private fun buildOutcomePoint(
+        outcomeId: String,
+        stepOffset: Int,
+        timestampMs: Long,
+        barOpenTimeMs: Long,
+        isClosed: Boolean,
+        price: Double,
+        nums: Map<String, Double>,
+        enums: Map<String, String>,
+        bools: Map<String, Boolean>
+    ): OutcomeScanPoint {
+        val exitFlag = when {
+            bools["scanner.isLeveragedStandoff"] == true -> "STANDOFF"
+            bools["scanner.isCrowdingDanger"] == true -> "CROWDING"
+            nums["scanner.oiDeltaPercent"]?.let { it <= -2.5 } == true -> "OI_FLUSH"
+            else -> null
+        }
+        return OutcomeScanPoint(
+            outcomeId = outcomeId,
+            stepOffset = stepOffset,
+            timestampMs = timestampMs,
+            barOpenTimeMs = barOpenTimeMs,
+            isClosed = isClosed,
+            price = price,
+            structuralScore = nums["scanner.structuralDirectionScore"],
+            tacticalScore = nums["scanner.tacticalDirectionScore"],
+            inventoryScore = nums["scanner.inventoryScore"],
+            crowdingRiskScore = nums["scanner.crowdingRiskScore"],
+            tradeabilityScore = nums["scanner.tradeabilityScore"],
+            oiDeltaPct = nums["scanner.oiDeltaPercent"],
+            flowDeltaPct = nums["scanner.ofDeltaPct"],
+            confirmedStage = enums["scanner.confirmedStage"],
+            oiRegime = enums["scanner.oiActiveRegime"],
+            flowRegime = enums["scanner.ofActiveRegime"],
+            consensusLabel = enums["scanner.consensusLabel"],
+            tradeabilityTier = enums["scanner.tradeabilityTier"],
+            exitFlag = exitFlag,
+            numericValues = nums.filterKeys { it in CORE_TRAJECTORY_KEYS }
+        )
+    }
 
     private data class PayloadBundle(
         val nums: Map<String, Double>,

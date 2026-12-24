@@ -30,10 +30,12 @@ class SqliteHarvesterStore(private val context: Context) :
 
     companion object {
         private const val DB_NAME = "dmiatrl_harvester.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
         private const val TABLE_SESSIONS = "harvest_sessions"
         private const val TABLE_RULE_EVENTS = "rule_triggered_events"
         private const val TABLE_INDEPENDENT = "independent_harvest_obs"
+        private const val TABLE_OUTCOMES = "tracked_outcomes"
+        private const val TABLE_OUTCOME_POINTS = "outcome_scan_points"
     }
 
     override fun onConfigure(db: SQLiteDatabase) {
@@ -87,10 +89,42 @@ class SqliteHarvesterStore(private val context: Context) :
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS idx_ih_sym_tf_ts ON $TABLE_INDEPENDENT (symbol, timeframe, trigger_ts_ms)"
         )
+        createOutcomeTables(db)
+    }
+
+    private fun createOutcomeTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_OUTCOMES (
+                outcome_id TEXT NOT NULL PRIMARY KEY,
+                rule_id TEXT NOT NULL,
+                symbol TEXT NOT NULL,
+                status TEXT NOT NULL,
+                triggered_at_ms INTEGER NOT NULL,
+                expires_at_ms INTEGER NOT NULL,
+                payload_json TEXT NOT NULL
+            ) WITHOUT ROWID
+            """.trimIndent()
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS idx_out_status_ts ON $TABLE_OUTCOMES (status, triggered_at_ms)"
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_OUTCOME_POINTS (
+                outcome_id TEXT NOT NULL,
+                step_offset INTEGER NOT NULL,
+                timestamp_ms INTEGER NOT NULL,
+                payload_json TEXT NOT NULL,
+                PRIMARY KEY (outcome_id, step_offset)
+            ) WITHOUT ROWID
+            """.trimIndent()
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         onCreate(db)
+        createOutcomeTables(db)
     }
 
     /**
@@ -133,6 +167,26 @@ class SqliteHarvesterStore(private val context: Context) :
             }
             for (e in events) {
                 upsertRuleEvent(e.copy(recordingStatus = RecordingStatus.INTERRUPTED))
+            }
+            // Mark orphaned PENDING outcomes honestly as INTERRUPTED without losing partial scan points.
+            val pendingOutcomes = ArrayList<TrackedOutcome>()
+            db.rawQuery(
+                "SELECT payload_json FROM $TABLE_OUTCOMES WHERE status = ?",
+                arrayOf(OutcomeStatus.PENDING.name)
+            ).use { c ->
+                while (c.moveToNext()) {
+                    runCatching { json.decodeFromString<TrackedOutcome>(c.getString(0)) }
+                        .getOrNull()?.let(pendingOutcomes::add)
+                }
+            }
+            for (o in pendingOutcomes) {
+                upsertOutcomeHeader(
+                    o.copy(
+                        status = OutcomeStatus.INTERRUPTED,
+                        resolvedAtMs = nowMs,
+                        exitPrice = o.currentPrice
+                    )
+                )
             }
             count
         }
@@ -400,5 +454,125 @@ class SqliteHarvesterStore(private val context: Context) :
             w.flush()
         }
         rows
+    }
+
+    // ==================== FORWARD OUTCOME TRACKER (ISOLATED TABLES) ====================
+
+    suspend fun upsertOutcomeHeader(outcome: TrackedOutcome) = withContext(Dispatchers.IO) {
+        val headerOnly = outcome.copy(scanPoints = emptyList())
+        val stmt = writableDatabase.compileStatement(
+            "INSERT OR REPLACE INTO $TABLE_OUTCOMES (outcome_id, rule_id, symbol, status, triggered_at_ms, expires_at_ms, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?)"
+        )
+        stmt.bindString(1, outcome.outcomeId)
+        stmt.bindString(2, outcome.ruleId)
+        stmt.bindString(3, outcome.symbol)
+        stmt.bindString(4, outcome.status.name)
+        stmt.bindLong(5, outcome.triggeredAtMs)
+        stmt.bindLong(6, outcome.expiresAtMs)
+        stmt.bindString(7, json.encodeToString(headerOnly))
+        stmt.executeInsert()
+        stmt.close()
+    }
+
+    suspend fun upsertOutcomeScanPoint(pt: OutcomeScanPoint) = withContext(Dispatchers.IO) {
+        val stmt = writableDatabase.compileStatement(
+            "INSERT OR REPLACE INTO $TABLE_OUTCOME_POINTS (outcome_id, step_offset, timestamp_ms, payload_json) VALUES (?, ?, ?, ?)"
+        )
+        stmt.bindString(1, pt.outcomeId)
+        stmt.bindLong(2, pt.stepOffset.toLong())
+        stmt.bindLong(3, pt.timestampMs)
+        stmt.bindString(4, json.encodeToString(pt))
+        stmt.executeInsert()
+        stmt.close()
+    }
+
+    suspend fun listOutcomes(
+        status: OutcomeStatus? = null,
+        symbolQuery: String? = null,
+        limit: Int = 200
+    ): List<TrackedOutcome> = withContext(Dispatchers.IO) {
+        val clauses = ArrayList<String>()
+        val args = ArrayList<String>()
+        if (status != null) { clauses.add("status = ?"); args.add(status.name) }
+        if (!symbolQuery.isNullOrBlank()) {
+            clauses.add("symbol LIKE ?")
+            args.add("%${symbolQuery.trim().uppercase()}%")
+        }
+        val where = if (clauses.isEmpty()) "" else "WHERE " + clauses.joinToString(" AND ")
+        args.add(limit.coerceIn(1, 500).toString())
+        val headers = ArrayList<TrackedOutcome>()
+        readableDatabase.rawQuery(
+            "SELECT payload_json FROM $TABLE_OUTCOMES $where ORDER BY triggered_at_ms DESC LIMIT ?",
+            args.toTypedArray()
+        ).use { c ->
+            while (c.moveToNext()) {
+                runCatching { json.decodeFromString<TrackedOutcome>(c.getString(0)) }
+                    .getOrNull()?.let(headers::add)
+            }
+        }
+        if (headers.isEmpty()) return@withContext emptyList()
+        headers.map { o ->
+            val pts = ArrayList<OutcomeScanPoint>()
+            readableDatabase.rawQuery(
+                "SELECT payload_json FROM $TABLE_OUTCOME_POINTS WHERE outcome_id = ? ORDER BY step_offset ASC",
+                arrayOf(o.outcomeId)
+            ).use { pc ->
+                while (pc.moveToNext()) {
+                    runCatching { json.decodeFromString<OutcomeScanPoint>(pc.getString(0)) }
+                        .getOrNull()?.let(pts::add)
+                }
+            }
+            o.copy(scanPoints = pts)
+        }
+    }
+
+    /**
+     * Deletes ONLY `RESOLVED` and `INTERRUPTED` outcomes (and their scan points).
+     * NEVER touches `PENDING` outcomes or `independent_harvest_obs`.
+     */
+    suspend fun clearResolvedAndInterruptedOutcomes(): Int = withContext(Dispatchers.IO) {
+        val db = writableDatabase
+        val ids = ArrayList<String>()
+        db.rawQuery(
+            "SELECT outcome_id FROM $TABLE_OUTCOMES WHERE status IN (?, ?)",
+            arrayOf(OutcomeStatus.RESOLVED.name, OutcomeStatus.INTERRUPTED.name)
+        ).use { c ->
+            while (c.moveToNext()) ids.add(c.getString(0))
+        }
+        if (ids.isEmpty()) return@withContext 0
+        db.beginTransactionNonExclusive()
+        try {
+            for (id in ids) {
+                db.delete(TABLE_OUTCOME_POINTS, "outcome_id = ?", arrayOf(id))
+                db.delete(TABLE_OUTCOMES, "outcome_id = ?", arrayOf(id))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        ids.size
+    }
+
+    suspend fun exportOutcomesCsv(out: OutputStream): Int = withContext(Dispatchers.IO) {
+        val list = listOutcomes(limit = 500)
+        val csv = OutcomeTrajectoryFormatter.buildCsv(list)
+        BufferedWriter(OutputStreamWriter(out, Charsets.UTF_8)).use { w ->
+            w.write(csv)
+            w.flush()
+        }
+        list.size
+    }
+
+    suspend fun exportTrajectoriesJson(out: OutputStream): Int = withContext(Dispatchers.IO) {
+        val list = listOutcomes(limit = 500)
+        BufferedWriter(OutputStreamWriter(out, Charsets.UTF_8)).use { w ->
+            w.write("{\n")
+            w.write("  \"exportSchemaVersion\": ${ExportSchemaMetadata.EXPORT_SCHEMA_VERSION},\n")
+            w.write("  \"outcomes\": ")
+            w.write(json.encodeToString(list))
+            w.write("\n}\n")
+            w.flush()
+        }
+        list.size
     }
 }
