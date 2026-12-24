@@ -27,6 +27,10 @@ import com.siam.dmiatrl.data.model.MarketWindowState
 import com.siam.dmiatrl.indicator.ravv.RavvBarOutput
 import com.siam.dmiatrl.indicator.ravv.RavvOverlayRenderer
 import com.siam.dmiatrl.indicator.ravv.RavvSeriesResult
+import com.siam.dmiatrl.indicator.rit.RawIntensityBarOutput
+import com.siam.dmiatrl.indicator.rit.RawIntensityOverlayRenderer
+import com.siam.dmiatrl.indicator.rit.RawIntensitySeriesResult
+import com.siam.dmiatrl.indicator.rit.RawIntensitySettings
 import com.siam.dmiatrl.indicator.tsi.TsiBarOutput
 import com.siam.dmiatrl.indicator.tsi.TsiOverlayRenderer
 import com.siam.dmiatrl.indicator.tsi.TsiSeriesResult
@@ -75,6 +79,9 @@ fun LightweightChartView(
     tsiLiveBar: TsiBarOutput?,
     tsiEnabled: Boolean,
     tsiCollapsed: Boolean,
+    ritSeries: RawIntensitySeriesResult?,
+    ritLiveBar: RawIntensityBarOutput?,
+    ritSettings: RawIntensitySettings,
     pricePrecision: Int,
     tickSize: Double,
     isDarkTheme: Boolean,
@@ -102,6 +109,7 @@ fun LightweightChartView(
     var lastLiveUpdateKey by remember { mutableStateOf("") }
     var lastRavvLiveKey by remember { mutableStateOf("") }
     var lastTsiLiveKey by remember { mutableStateOf("") }
+    var lastRitLiveKey by remember { mutableStateOf("") }
 
     val currentOnCrosshair by rememberUpdatedState(onCrosshairChanged)
     val currentOnCandleTap by rememberUpdatedState(onCandleTap)
@@ -383,6 +391,40 @@ fun LightweightChartView(
         lastTsiLiveKey = key
         val barPayload = TsiOverlayRenderer.toSingleBarPayloadJson(tsiLiveBar)
         webViewRef?.evaluateJavascript("window.dmiatrl.updateTsiBar($barPayload);", null)
+    }
+
+    // Raw Intensity Tracker (VALT Style) sub-pane full series sync
+    val matchingRitSeries = ritSeries?.takeIf {
+        it.symbol == windowState.symbol && it.timeframe == windowState.timeframe
+    }
+    LaunchedEffect(
+        isChartReady,
+        windowState.symbol,
+        windowState.timeframe,
+        matchingRitSeries,
+        ritSettings
+    ) {
+        if (!isChartReady) return@LaunchedEffect
+        val payload = RawIntensityOverlayRenderer.toSeriesPayloadJson(
+            enabled = ritSettings.enabled,
+            collapsed = ritSettings.collapsed,
+            settings = ritSettings,
+            bars = matchingRitSeries?.bars.orEmpty()
+        )
+        webViewRef?.evaluateJavascript("window.dmiatrl.setRitData($payload);", null)
+        lastRitLiveKey = ""
+    }
+
+    // Raw Intensity Tracker O(1) provisional forming-bar update
+    LaunchedEffect(isChartReady, ritSettings.enabled, ritSettings.collapsed, ritLiveBar, matchingRitSeries) {
+        if (!isChartReady || !ritSettings.enabled || ritSettings.collapsed || ritLiveBar == null || matchingRitSeries == null) {
+            return@LaunchedEffect
+        }
+        val key = "${ritLiveBar.openTimeMs}_${ritLiveBar.rawMovePct}_${ritLiveBar.yardstickSma}_${ritLiveBar.isSpike}_${ritLiveBar.isDrop}_${ritLiveBar.isRising}"
+        if (key == lastRitLiveKey) return@LaunchedEffect
+        lastRitLiveKey = key
+        val barPayload = RawIntensityOverlayRenderer.toSingleBarPayloadJson(ritLiveBar)
+        webViewRef?.evaluateJavascript("window.dmiatrl.updateRitBar($barPayload);", null)
     }
 
     // Active selection overlay sync

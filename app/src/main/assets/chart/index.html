@@ -119,13 +119,23 @@
     lblEnd: 'rgba(255, 82, 82, 0.80)'
   };
 
-  // TSI sub-pane state (synchronized pane 2 inside the same Lightweight Charts v5 instance)
+  // TSI & RIT sub-pane state (dynamic synchronized panes inside Lightweight Charts v5)
   let tsiEnabled = false;
   let tsiCollapsed = false;
   let tsiBars = [];
   let tsiOiLabel = '';
   let tsiOiMsg = '';
   let tsiAnchorSeries = null;
+  let tsiPaneIndex = -1;
+
+  let ritEnabled = false;
+  let ritCollapsed = false;
+  let ritBars = [];
+  let ritMinFloor = 1.5;
+  let ritHighTarget = 2.0;
+  let ritMaxScale = 2.5;
+  let ritAnchorSeries = null;
+  let ritPaneIndex = -1;
 
   let priceLineHandle = null;
   let candleMarkerApi = null;
@@ -580,10 +590,49 @@
     return '#FF5252';
   }
 
-  function ensureTsiPane(shouldShow) {
+  function computeRitMaxScale() {
+    let maxVal = Math.max(ritHighTarget, ritMinFloor, 0.5);
+    for (let i = 0; i < ritBars.length; i++) {
+      const rb = ritBars[i];
+      if (rb.rm !== null && rb.rm !== undefined && isFinite(rb.rm) && rb.rm > maxVal) maxVal = rb.rm;
+      if (rb.ys !== null && rb.ys !== undefined && isFinite(rb.ys) && rb.ys > maxVal) maxVal = rb.ys;
+    }
+    return maxVal * 1.15;
+  }
+
+  function updateAnchorTimeBounds(series, midValue) {
+    if (!series || lastBarMap.size === 0) return;
+    const firstT = lastBarMap.keys().next().value;
+    const lastT = lastCandleTimeSec;
+    if (firstT !== null && lastT !== null) {
+      const pts = firstT === lastT
+        ? [{ time: firstT, value: midValue }]
+        : [{ time: firstT, value: midValue }, { time: lastT, value: midValue }];
+      try { series.setData(pts); } catch (_) {}
+    }
+  }
+
+  function syncSubPanes() {
     if (!usesMultiPane) return;
-    if (shouldShow) {
-      if (!tsiAnchorSeries) {
+    const showTsi = tsiEnabled && !tsiCollapsed;
+    const showRit = ritEnabled && !ritCollapsed;
+    const desiredTsiIdx = showTsi ? 2 : -1;
+    const desiredRitIdx = showRit ? (showTsi ? 3 : 2) : -1;
+
+    const layoutChanged = desiredTsiIdx !== tsiPaneIndex || desiredRitIdx !== ritPaneIndex;
+    if (layoutChanged) {
+      if (ritAnchorSeries) {
+        try { chart.removeSeries(ritAnchorSeries); } catch (_) {}
+        ritAnchorSeries = null;
+      }
+      if (tsiAnchorSeries) {
+        try { chart.removeSeries(tsiAnchorSeries); } catch (_) {}
+        tsiAnchorSeries = null;
+      }
+      tsiPaneIndex = -1;
+      ritPaneIndex = -1;
+
+      if (showTsi) {
         try {
           tsiAnchorSeries = chart.addSeries(LWC.LineSeries, {
             color: 'rgba(0,0,0,0)',
@@ -595,58 +644,222 @@
               return { priceRange: { minValue: 0, maxValue: 100 } };
             },
             priceFormat: { type: 'price', precision: 0, minMove: 1 }
-          }, 2);
-          chart.priceScale('right', 2).applyOptions({
+          }, desiredTsiIdx);
+          chart.priceScale('right', desiredTsiIdx).applyOptions({
             scaleMargins: { top: 0.12, bottom: 0.10 }
           });
-          const panes = chart.panes ? chart.panes() : [];
-          if (panes.length >= 3) {
-            if (panes[0].setStretchFactor) panes[0].setStretchFactor(4.2);
-            if (panes[1].setStretchFactor) panes[1].setStretchFactor(0.95);
-            if (panes[2].setStretchFactor) panes[2].setStretchFactor(1.55);
-          }
+          tsiPaneIndex = desiredTsiIdx;
         } catch (_) {
           tsiAnchorSeries = null;
         }
       }
-      if (tsiAnchorSeries && lastBarMap.size > 0) {
-        const firstT = lastBarMap.keys().next().value;
-        const lastT = lastCandleTimeSec;
-        if (firstT !== null && lastT !== null) {
-          const pts = firstT === lastT
-            ? [{ time: firstT, value: 50 }]
-            : [{ time: firstT, value: 50 }, { time: lastT, value: 50 }];
-          try { tsiAnchorSeries.setData(pts); } catch (_) {}
+
+      if (showRit) {
+        try {
+          ritAnchorSeries = chart.addSeries(LWC.LineSeries, {
+            color: 'rgba(0,0,0,0)',
+            lineWidth: 1,
+            lastValueVisible: false,
+            priceLineVisible: false,
+            crosshairMarkerVisible: false,
+            autoscaleInfoProvider: function () {
+              return { priceRange: { minValue: 0, maxValue: ritMaxScale } };
+            },
+            priceFormat: { type: 'price', precision: 2, minMove: 0.01 }
+          }, desiredRitIdx);
+          chart.priceScale('right', desiredRitIdx).applyOptions({
+            scaleMargins: { top: 0.12, bottom: 0.10 }
+          });
+          ritPaneIndex = desiredRitIdx;
+        } catch (_) {
+          ritAnchorSeries = null;
         }
       }
-    } else if (tsiAnchorSeries) {
-      try { chart.removeSeries(tsiAnchorSeries); } catch (_) {}
-      tsiAnchorSeries = null;
+
       try {
         const panes = chart.panes ? chart.panes() : [];
-        if (panes.length >= 2) {
+        if (panes.length >= 4 && showTsi && showRit) {
+          if (panes[0].setStretchFactor) panes[0].setStretchFactor(3.9);
+          if (panes[1].setStretchFactor) panes[1].setStretchFactor(0.85);
+          if (panes[2].setStretchFactor) panes[2].setStretchFactor(1.30);
+          if (panes[3].setStretchFactor) panes[3].setStretchFactor(1.30);
+        } else if (panes.length >= 3 && (showTsi || showRit)) {
+          if (panes[0].setStretchFactor) panes[0].setStretchFactor(4.2);
+          if (panes[1].setStretchFactor) panes[1].setStretchFactor(0.95);
+          if (panes[2].setStretchFactor) panes[2].setStretchFactor(1.55);
+        } else if (panes.length >= 2) {
           if (panes[0].setStretchFactor) panes[0].setStretchFactor(3.8);
           if (panes[1].setStretchFactor) panes[1].setStretchFactor(1.0);
         }
       } catch (_) {}
     }
+
+    if (tsiAnchorSeries) {
+      updateAnchorTimeBounds(tsiAnchorSeries, 50);
+    }
+    if (ritAnchorSeries) {
+      ritMaxScale = computeRitMaxScale();
+      updateAnchorTimeBounds(ritAnchorSeries, ritMaxScale * 0.5);
+    }
   }
 
-  function getTsiPaneBounds() {
-    if (!usesMultiPane || !tsiAnchorSeries || !chart.panes) return null;
+  function getPaneBounds(idx) {
+    if (!usesMultiPane || idx < 0 || !chart.panes) return null;
     try {
       const panes = chart.panes();
-      if (panes.length < 3) return null;
-      const h0 = panes[0].getHeight() || 0;
-      const h1 = panes[1].getHeight() || 0;
-      const h2 = panes[2].getHeight() || 0;
-      if (h2 < 24) return null;
-      // Account for 1px pane separators
-      const top = h0 + h1 + 2;
-      return { top: top, height: h2 };
+      if (idx >= panes.length) return null;
+      const h = panes[idx].getHeight() || 0;
+      if (h < 24) return null;
+      let top = 0;
+      for (let i = 0; i < idx; i++) {
+        top += (panes[i].getHeight() || 0) + 1;
+      }
+      return { top: top, height: h };
     } catch (_) {
       return null;
     }
+  }
+
+  function getTsiPaneBounds() {
+    if (!tsiAnchorSeries || tsiPaneIndex < 0) return null;
+    return getPaneBounds(tsiPaneIndex);
+  }
+
+  function renderRitCanvas() {
+    if (!ritEnabled || ritCollapsed || !ritAnchorSeries || ritPaneIndex < 0) return;
+    const bounds = getPaneBounds(ritPaneIndex);
+    if (!bounds) return;
+    const plotWidth = getPlotWidth();
+    if (plotWidth <= 0) return;
+
+    const ts = chart.timeScale();
+    const { top, height } = bounds;
+    const padTop = height * 0.12;
+    const padBot = height * 0.10;
+    const usableH = Math.max(10, height - padTop - padBot);
+    const maxScale = Math.max(ritMaxScale, 0.5);
+
+    function yForPct(v) {
+      const clamped = Math.max(0, Math.min(maxScale * 1.04, v));
+      return top + padTop + usableH * (1 - (clamped / maxScale));
+    }
+
+    ravvCtx.save();
+    ravvCtx.beginPath();
+    ravvCtx.rect(0, top, plotWidth, height);
+    ravvCtx.clip();
+
+    // 1. Threshold reference lines (yellow dashed floor, green dotted high target)
+    const refLines = [
+      { v: ritMinFloor, color: 'rgba(255, 235, 59, 0.50)', dash: [5, 4] },
+      { v: ritHighTarget, color: 'rgba(76, 175, 80, 0.50)', dash: [2, 3] }
+    ];
+    ravvCtx.lineWidth = 1;
+    for (let i = 0; i < refLines.length; i++) {
+      const rl = refLines[i];
+      if (!isFinite(rl.v) || rl.v < 0 || rl.v > maxScale) continue;
+      const y = Math.round(yForPct(rl.v)) + 0.5;
+      ravvCtx.strokeStyle = rl.color;
+      ravvCtx.setLineDash(rl.dash);
+      ravvCtx.beginPath();
+      ravvCtx.moveTo(0, y);
+      ravvCtx.lineTo(plotWidth, y);
+      ravvCtx.stroke();
+    }
+    ravvCtx.setLineDash([]);
+
+    // 2. Yardstick SMA line (orange, width 2, zero bridging across warmup/gaps)
+    ravvCtx.strokeStyle = '#FF9800';
+    ravvCtx.lineWidth = 2;
+    ravvCtx.lineCap = 'round';
+    ravvCtx.lineJoin = 'round';
+    let inYs = false;
+    for (let i = 0; i < ritBars.length; i++) {
+      const rb = ritBars[i];
+      if (rb.gap === 1) {
+        if (inYs) { ravvCtx.stroke(); inYs = false; }
+      }
+      if (rb.ys === null || rb.ys === undefined || !isFinite(rb.ys)) {
+        if (inYs) { ravvCtx.stroke(); inYs = false; }
+        continue;
+      }
+      const x = ts.timeToCoordinate(rb.t);
+      if (x === null) {
+        if (inYs) { ravvCtx.stroke(); inYs = false; }
+        continue;
+      }
+      const y = yForPct(rb.ys);
+      if (!inYs) {
+        ravvCtx.beginPath();
+        ravvCtx.moveTo(x, y);
+        inYs = true;
+      } else {
+        ravvCtx.lineTo(x, y);
+      }
+      if (x > plotWidth + 100) break;
+    }
+    if (inYs) ravvCtx.stroke();
+
+    // 3. Raw Move Intensity trajectory line (width 2, green rising / red falling, zero bridging)
+    ravvCtx.lineWidth = 2;
+    let prevPt = null;
+    for (let i = 0; i < ritBars.length; i++) {
+      const rb = ritBars[i];
+      if (rb.gap === 1) prevPt = null;
+      if (rb.rm === null || rb.rm === undefined || !isFinite(rb.rm)) {
+        prevPt = null;
+        continue;
+      }
+      const x = ts.timeToCoordinate(rb.t);
+      if (x === null) {
+        prevPt = null;
+        continue;
+      }
+      const y = yForPct(rb.rm);
+      if (prevPt !== null) {
+        ravvCtx.strokeStyle = rb.up === 1 ? '#00E676' : '#FF5252';
+        ravvCtx.beginPath();
+        ravvCtx.moveTo(prevPt.x, prevPt.y);
+        ravvCtx.lineTo(x, y);
+        ravvCtx.stroke();
+      }
+      prevPt = { x, y };
+      if (x > plotWidth + 100) break;
+    }
+
+    // 4. Spike (green) and Drop (red) circle signals overlaid directly on rawMovePct
+    for (let i = 0; i < ritBars.length; i++) {
+      const rb = ritBars[i];
+      if ((rb.sp !== 1 && rb.dr !== 1) || rb.rm === null || rb.rm === undefined || !isFinite(rb.rm)) continue;
+      const x = ts.timeToCoordinate(rb.t);
+      if (x === null || x < -10 || x > plotWidth + 10) continue;
+      const y = yForPct(rb.rm);
+      if (rb.sp === 1) {
+        ravvCtx.fillStyle = '#4CAF50';
+        ravvCtx.beginPath();
+        ravvCtx.arc(x, y, 3.5, 0, Math.PI * 2);
+        ravvCtx.fill();
+      }
+      if (rb.dr === 1) {
+        ravvCtx.fillStyle = '#FF5252';
+        ravvCtx.beginPath();
+        ravvCtx.arc(x, y, 3.5, 0, Math.PI * 2);
+        ravvCtx.fill();
+      }
+    }
+
+    // 5. Compact top-left label
+    const latest = ritBars.length > 0 ? ritBars[ritBars.length - 1] : null;
+    const rmText = latest && latest.rm !== null && latest.rm !== undefined ? latest.rm.toFixed(2) + '%' : '—';
+    const ysText = latest && latest.ys !== null && latest.ys !== undefined ? latest.ys.toFixed(2) + '%' : '—';
+    const sigText = latest ? (latest.sp === 1 && latest.dr === 1 ? 'SPIKE/DROP' : latest.sp === 1 ? 'SPIKE' : latest.dr === 1 ? 'DROP' : '') : '';
+    ravvCtx.font = '600 9px -apple-system, Roboto, sans-serif';
+    ravvCtx.textAlign = 'left';
+    ravvCtx.textBaseline = 'top';
+    ravvCtx.fillStyle = currentDark ? 'rgba(230, 237, 243, 0.85)' : 'rgba(15, 23, 42, 0.85)';
+    ravvCtx.fillText('RIT ' + rmText + '  SMA ' + ysText + (sigText ? '  [' + sigText + ']' : ''), 6, top + 5);
+
+    ravvCtx.restore();
   }
 
   function renderTsiCanvas() {
@@ -801,6 +1014,7 @@
 
     renderRavvCanvas(mainPaneHeight);
     renderTsiCanvas();
+    renderRitCanvas();
 
     if (pendingRangeAnchor) {
       const x = ts.timeToCoordinate(pendingRangeAnchor.timeSec);
@@ -1126,7 +1340,7 @@
       tsiOiMsg = payload.oiMsg || '';
       const shouldShow = tsiEnabled && !tsiCollapsed;
       tsiBars = shouldShow && Array.isArray(payload.bars) ? payload.bars : [];
-      ensureTsiPane(shouldShow);
+      syncSubPanes();
       scheduleOverlaySync();
     },
 
@@ -1139,6 +1353,39 @@
         tsiBars.push(tb);
       } else {
         return;
+      }
+      scheduleOverlaySync();
+    },
+
+    setRitData: function (payload) {
+      if (!payload) return;
+      ritEnabled = Boolean(payload.enabled);
+      ritCollapsed = Boolean(payload.collapsed);
+      ritMinFloor = typeof payload.minFloor === 'number' && isFinite(payload.minFloor) ? payload.minFloor : 1.5;
+      ritHighTarget = typeof payload.highTarget === 'number' && isFinite(payload.highTarget) ? payload.highTarget : 2.0;
+      const shouldShow = ritEnabled && !ritCollapsed;
+      ritBars = shouldShow && Array.isArray(payload.bars) ? payload.bars : [];
+      ritMaxScale = computeRitMaxScale();
+      syncSubPanes();
+      scheduleOverlaySync();
+    },
+
+    updateRitBar: function (rb) {
+      if (!ritEnabled || ritCollapsed || !rb || typeof rb.t !== 'number') return;
+      const lastIdx = ritBars.length - 1;
+      if (lastIdx >= 0 && ritBars[lastIdx].t === rb.t) {
+        ritBars[lastIdx] = rb;
+      } else if (lastIdx < 0 || rb.t > ritBars[lastIdx].t) {
+        ritBars.push(rb);
+      } else {
+        return;
+      }
+      const neededMax = Math.max(rb.rm || 0, rb.ys || 0) * 1.15;
+      if (neededMax > ritMaxScale) {
+        ritMaxScale = neededMax;
+        if (ritAnchorSeries) {
+          updateAnchorTimeBounds(ritAnchorSeries, ritMaxScale * 0.5);
+        }
       }
       scheduleOverlaySync();
     },
@@ -1173,6 +1420,7 @@
         ravvBars = [];
         ravvBarColorMap.clear();
         tsiBars = [];
+        ritBars = [];
         chart.timeScale().scrollToRealTime();
       } else if (prevRange && bars.length > prevCount && prevFirstTime !== null && bars.length > 0) {
         const oldestPrepended = bars[0].time < prevFirstTime;

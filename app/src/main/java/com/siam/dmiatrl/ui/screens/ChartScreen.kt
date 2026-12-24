@@ -68,6 +68,7 @@ import com.siam.dmiatrl.data.model.DataFreshness
 import com.siam.dmiatrl.data.model.Timeframe
 import com.siam.dmiatrl.ui.components.ObservationInspector
 import com.siam.dmiatrl.ui.components.RavvSettingsSheet
+import com.siam.dmiatrl.ui.components.RawIntensitySettingsSheet
 import com.siam.dmiatrl.ui.components.SymbolSearchSheet
 import com.siam.dmiatrl.ui.components.TsiSettingsSheet
 import com.siam.dmiatrl.ui.theme.BearRed
@@ -90,11 +91,14 @@ fun ChartScreen(viewModel: ChartViewModel) {
     val ravvLiveBar by viewModel.ravvLiveBar.collectAsStateWithLifecycle()
     val tsiSeries by viewModel.tsiSeries.collectAsStateWithLifecycle()
     val tsiLiveBar by viewModel.tsiLiveBar.collectAsStateWithLifecycle()
+    val ritSeries by viewModel.ritSeries.collectAsStateWithLifecycle()
+    val ritLiveBar by viewModel.ritLiveBar.collectAsStateWithLifecycle()
 
     val scrollController = remember { ChartScrollController() }
     var showSymbolSheet by remember { mutableStateOf(false) }
     var showRavvSheet by remember { mutableStateOf(false) }
     var showTsiSheet by remember { mutableStateOf(false) }
+    var showRitSheet by remember { mutableStateOf(false) }
 
     // Light 1s ticker strictly for freshness age text (does not touch chart WebView)
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -132,14 +136,16 @@ fun ChartScreen(viewModel: ChartViewModel) {
             onRefresh = { viewModel.refresh() }
         )
 
-        // 2. Timeframe Selector Bar + Compact RAVV / TSI Indicator Pills
+        // 2. Timeframe Selector Bar + Compact RAVV / TSI / RIT Indicator Pills
         TimeframeBar(
             selected = chrome.selectedTimeframe,
             ravvEnabled = chrome.ravvSettings.enabled,
             tsiEnabled = chrome.tsiSettings.enabled,
+            ritEnabled = chrome.ritSettings.enabled,
             onSelect = { viewModel.selectTimeframe(it) },
             onOpenRavvSettings = { showRavvSheet = true },
-            onOpenTsiSettings = { showTsiSheet = true }
+            onOpenTsiSettings = { showTsiSheet = true },
+            onOpenRitSettings = { showRitSheet = true }
         )
 
         // 3. Compact OHLCV Readout Strip (shows hovered crosshair candle or latest live bar)
@@ -190,6 +196,9 @@ fun ChartScreen(viewModel: ChartViewModel) {
                 tsiLiveBar = tsiLiveBar,
                 tsiEnabled = chrome.tsiSettings.enabled,
                 tsiCollapsed = chrome.tsiSettings.collapsed,
+                ritSeries = ritSeries,
+                ritLiveBar = ritLiveBar,
+                ritSettings = chrome.ritSettings,
                 pricePrecision = precision,
                 tickSize = chrome.activeMetadata.tickSize,
                 isDarkTheme = chrome.isDarkTheme,
@@ -275,20 +284,30 @@ fun ChartScreen(viewModel: ChartViewModel) {
             }
         }
 
-        // 6. Compact TSI readout strip (raw intensity & yardstick for hovered/selected candle, NO extra lines)
-        if (chrome.tsiSettings.enabled) {
+        // 6. Compact TSI & RIT readout strip (raw intensity, yardstick, signals + collapse toggles)
+        if (chrome.tsiSettings.enabled || chrome.ritSettings.enabled) {
             val readoutMs = crosshair?.timeSec?.times(1000L)
                 ?: (chrome.selection as? com.siam.dmiatrl.chart.selection.ChartSelection.CandleSelection)?.openTimeMs
-            val activeTsiBar = readoutMs?.let { viewModel.findTsiBarAt(it) }
-                ?: tsiLiveBar
-                ?: tsiSeries?.latestBar
-            TsiReadoutStrip(
-                bar = activeTsiBar,
-                collapsed = chrome.tsiSettings.collapsed,
+            val activeTsiBar = if (chrome.tsiSettings.enabled) {
+                readoutMs?.let { viewModel.findTsiBarAt(it) } ?: tsiLiveBar ?: tsiSeries?.latestBar
+            } else null
+            val activeRitBar = if (chrome.ritSettings.enabled) {
+                readoutMs?.let { viewModel.findRitBarAt(it) } ?: ritLiveBar ?: ritSeries?.latestBar
+            } else null
+            SubPaneReadoutStrip(
+                tsiEnabled = chrome.tsiSettings.enabled,
+                tsiBar = activeTsiBar,
+                tsiCollapsed = chrome.tsiSettings.collapsed,
                 oiStatus = tsiSeries?.oiStatus,
                 predates30dRetention = tsiSeries?.predates30dRetention == true,
-                onToggleCollapse = {
+                onToggleTsiCollapse = {
                     viewModel.updateTsiSettings(chrome.tsiSettings.copy(collapsed = !chrome.tsiSettings.collapsed))
+                },
+                ritEnabled = chrome.ritSettings.enabled,
+                ritBar = activeRitBar,
+                ritCollapsed = chrome.ritSettings.collapsed,
+                onToggleRitCollapse = {
+                    viewModel.updateRitSettings(chrome.ritSettings.copy(collapsed = !chrome.ritSettings.collapsed))
                 }
             )
         }
@@ -336,6 +355,15 @@ fun ChartScreen(viewModel: ChartViewModel) {
             onApply = { viewModel.updateTsiSettings(it) },
             onResetDefaults = { viewModel.resetTsiSettings() },
             onDismiss = { showTsiSheet = false }
+        )
+    }
+
+    if (showRitSheet) {
+        RawIntensitySettingsSheet(
+            currentSettings = chrome.ritSettings,
+            onApply = { viewModel.updateRitSettings(it) },
+            onResetDefaults = { viewModel.resetRitSettings() },
+            onDismiss = { showRitSheet = false }
         )
     }
 }
@@ -504,9 +532,11 @@ private fun TimeframeBar(
     selected: Timeframe,
     ravvEnabled: Boolean,
     tsiEnabled: Boolean,
+    ritEnabled: Boolean,
     onSelect: (Timeframe) -> Unit,
     onOpenRavvSettings: () -> Unit,
-    onOpenTsiSettings: () -> Unit
+    onOpenTsiSettings: () -> Unit,
+    onOpenRitSettings: () -> Unit
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -553,17 +583,19 @@ private fun TimeframeBar(
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 },
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                             )
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(5.dp))
 
                 IndicatorPill(label = "RAVV", enabled = ravvEnabled, onClick = onOpenRavvSettings)
                 Spacer(modifier = Modifier.width(4.dp))
                 IndicatorPill(label = "TSI", enabled = tsiEnabled, onClick = onOpenTsiSettings)
+                Spacer(modifier = Modifier.width(4.dp))
+                IndicatorPill(label = "RIT", enabled = ritEnabled, onClick = onOpenRitSettings)
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f))
         }
@@ -614,73 +646,110 @@ private fun IndicatorPill(
 }
 
 @Composable
-private fun TsiReadoutStrip(
-    bar: com.siam.dmiatrl.indicator.tsi.TsiBarOutput?,
-    collapsed: Boolean,
+private fun SubPaneReadoutStrip(
+    tsiEnabled: Boolean,
+    tsiBar: com.siam.dmiatrl.indicator.tsi.TsiBarOutput?,
+    tsiCollapsed: Boolean,
     oiStatus: com.siam.dmiatrl.data.model.OiAvailabilityStatus?,
     predates30dRetention: Boolean,
-    onToggleCollapse: () -> Unit
+    onToggleTsiCollapse: () -> Unit,
+    ritEnabled: Boolean,
+    ritBar: com.siam.dmiatrl.indicator.rit.RawIntensityBarOutput?,
+    ritCollapsed: Boolean,
+    onToggleRitCollapse: () -> Unit
 ) {
-    val tsiText = bar?.tsi?.let { String.format(java.util.Locale.US, "%.1f%%", it) } ?: "N/A"
-    val rawText = bar?.rawMovePct?.let { String.format(java.util.Locale.US, "%.2f%%", it) } ?: "—"
-    val yardText = bar?.rawIntensityYardstick?.let { String.format(java.util.Locale.US, "%.2f%%", it) } ?: "—"
-    val tsiColor = when {
-        bar?.tsi == null -> WarnAmber
-        bar.tsi >= 80.0 -> BullGreen
-        bar.tsi >= 60.0 -> Color(0xFFB2FF59)
-        bar.tsi >= 40.0 -> Color(0xFFFFEB3B)
-        else -> BearRed
-    }
-
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
-            .clickable { onToggleCollapse() }
+            .horizontalScroll(rememberScrollState())
             .padding(horizontal = 12.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "TSI $tsiText",
-                style = MaterialTheme.typography.labelSmall.merge(TabularNumStyle).copy(fontWeight = FontWeight.Bold),
-                color = tsiColor
-            )
-            Text(
-                text = "Raw $rawText",
-                style = MaterialTheme.typography.labelSmall.merge(TabularNumStyle),
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                text = "Yardstick $yardText",
-                style = MaterialTheme.typography.labelSmall.merge(TabularNumStyle),
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (oiStatus != null && oiStatus != com.siam.dmiatrl.data.model.OiAvailabilityStatus.AVAILABLE) {
-                val statusLabel = if (predates30dRetention) {
-                    "${oiStatus.label} (predates 30d retention)"
-                } else {
-                    oiStatus.label
+        if (tsiEnabled) {
+            val tsiText = tsiBar?.tsi?.let { String.format(java.util.Locale.US, "%.1f%%", it) } ?: "N/A"
+            val rawText = tsiBar?.rawMovePct?.let { String.format(java.util.Locale.US, "%.2f%%", it) } ?: "—"
+            val yardText = tsiBar?.rawIntensityYardstick?.let { String.format(java.util.Locale.US, "%.2f%%", it) } ?: "—"
+            val tsiColor = when {
+                tsiBar?.tsi == null -> WarnAmber
+                tsiBar.tsi >= 80.0 -> BullGreen
+                tsiBar.tsi >= 60.0 -> Color(0xFFB2FF59)
+                tsiBar.tsi >= 40.0 -> Color(0xFFFFEB3B)
+                else -> BearRed
+            }
+            Row(
+                modifier = Modifier.clickable { onToggleTsiCollapse() },
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "TSI $tsiText",
+                    style = MaterialTheme.typography.labelSmall.merge(TabularNumStyle).copy(fontWeight = FontWeight.Bold),
+                    color = tsiColor
+                )
+                Text(
+                    text = "Raw $rawText · Yd $yardText",
+                    style = MaterialTheme.typography.labelSmall.merge(TabularNumStyle),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (oiStatus != null && oiStatus != com.siam.dmiatrl.data.model.OiAvailabilityStatus.AVAILABLE) {
+                    val statusLabel = if (predates30dRetention) "${oiStatus.label} (>30d)" else oiStatus.label
+                    Text(
+                        text = statusLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = WarnAmber
+                    )
                 }
                 Text(
-                    text = statusLabel,
+                    text = if (tsiCollapsed) "▲" else "▼",
                     style = MaterialTheme.typography.labelSmall,
-                    color = WarnAmber
+                    color = MaterialTheme.colorScheme.primary
                 )
             }
         }
-        Text(
-            text = if (collapsed) "Show ▲" else "Hide ▼",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.primary
-        )
+
+        if (tsiEnabled && ritEnabled) {
+            Text(
+                text = "|",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.outline
+            )
+        }
+
+        if (ritEnabled) {
+            val rmText = ritBar?.rawMovePct?.let { String.format(java.util.Locale.US, "%.2f%%", it) } ?: "—"
+            val ysText = ritBar?.yardstickSma?.let { String.format(java.util.Locale.US, "%.2f%%", it) } ?: "—"
+            val ritColor = if (ritBar?.isRising == true) BullGreen else BearRed
+            val sigTag = when {
+                ritBar == null || ritBar.rawMovePct == null -> ""
+                ritBar.isSpike && ritBar.isDrop -> " SPIKE/DROP"
+                ritBar.isSpike -> " SPIKE"
+                ritBar.isDrop -> " DROP"
+                else -> ""
+            }
+            Row(
+                modifier = Modifier.clickable { onToggleRitCollapse() },
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "RIT $rmText",
+                    style = MaterialTheme.typography.labelSmall.merge(TabularNumStyle).copy(fontWeight = FontWeight.Bold),
+                    color = if (ritBar?.rawMovePct == null) MaterialTheme.colorScheme.onSurfaceVariant else ritColor
+                )
+                Text(
+                    text = "SMA $ysText$sigTag",
+                    style = MaterialTheme.typography.labelSmall.merge(TabularNumStyle),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = if (ritCollapsed) "▲" else "▼",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
     }
 }
 

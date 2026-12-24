@@ -30,6 +30,10 @@ import com.siam.dmiatrl.indicator.ravv.RavvAdxAnchoredVwap
 import com.siam.dmiatrl.indicator.ravv.RavvBarOutput
 import com.siam.dmiatrl.indicator.ravv.RavvSeriesResult
 import com.siam.dmiatrl.indicator.ravv.RavvSettings
+import com.siam.dmiatrl.indicator.rit.RawIntensityBarOutput
+import com.siam.dmiatrl.indicator.rit.RawIntensityIndicator
+import com.siam.dmiatrl.indicator.rit.RawIntensitySeriesResult
+import com.siam.dmiatrl.indicator.rit.RawIntensitySettings
 import com.siam.dmiatrl.indicator.tsi.TsiBarOutput
 import com.siam.dmiatrl.indicator.tsi.TsiIndicator
 import com.siam.dmiatrl.indicator.tsi.TsiSeriesResult
@@ -61,7 +65,8 @@ data class ChartChromeState(
     val isScrolledAway: Boolean = false,
     val statusNotice: String? = null,
     val ravvSettings: RavvSettings = RavvSettings(),
-    val tsiSettings: TsiSettings = TsiSettings()
+    val tsiSettings: TsiSettings = TsiSettings(),
+    val ritSettings: RawIntensitySettings = RawIntensitySettings()
 )
 
 private data class IndicatorComputeKey(
@@ -85,11 +90,13 @@ class ChartViewModel(
 
     private val initialRavvSettings = prefs.getRavvSettings()
     private val initialTsiSettings = prefs.getTsiSettings()
+    private val initialRitSettings = prefs.getRawIntensitySettings()
 
     val indicatorRegistry = IndicatorRegistry(
         initialIndicators = listOf(
             RavvAdxAnchoredVwap(initialRavvSettings),
-            TsiIndicator(initialTsiSettings)
+            TsiIndicator(initialTsiSettings),
+            RawIntensityIndicator(initialRitSettings)
         )
     )
 
@@ -123,6 +130,12 @@ class ChartViewModel(
     private val _tsiLiveBar = MutableStateFlow<TsiBarOutput?>(null)
     val tsiLiveBar: StateFlow<TsiBarOutput?> = _tsiLiveBar.asStateFlow()
 
+    private val _ritSeries = MutableStateFlow<RawIntensitySeriesResult?>(null)
+    val ritSeries: StateFlow<RawIntensitySeriesResult?> = _ritSeries.asStateFlow()
+
+    private val _ritLiveBar = MutableStateFlow<RawIntensityBarOutput?>(null)
+    val ritLiveBar: StateFlow<RawIntensityBarOutput?> = _ritLiveBar.asStateFlow()
+
     private var oiFetchJob: Job? = null
     private var lastOiKey: String = ""
 
@@ -137,7 +150,8 @@ class ChartViewModel(
                 ?.let { runCatching { ChartToolMode.valueOf(it) }.getOrNull() }
                 ?: ChartToolMode.BROWSE,
             ravvSettings = initialRavvSettings,
-            tsiSettings = initialTsiSettings
+            tsiSettings = initialTsiSettings,
+            ritSettings = initialRitSettings
         )
     )
     val chromeState: StateFlow<ChartChromeState> = _chromeState.asStateFlow()
@@ -173,6 +187,7 @@ class ChartViewModel(
                     val window = windowState.value
                     recomputeRavvSeries(window, _chromeState.value.ravvSettings)
                     recomputeTsiSeries(window, _chromeState.value.tsiSettings, _oiCoverage.value)
+                    recomputeRitSeries(window, _chromeState.value.ritSettings)
                     // Refresh / paginate OI when closed candle advances OR older candles are prepended
                     val oiSyncKey = "${key.symbol}_${key.timeframe.apiValue}_${key.firstOpenMs}_${key.lastClosedOpenMs}"
                     if (oiSyncKey != lastOiKey && key.closedCount > 0 && _chromeState.value.tsiSettings.enabled) {
@@ -248,6 +263,22 @@ class ChartViewModel(
                         timeframe = window.timeframe,
                         rawSettings = tsiSettings,
                         alignedOi = aligned
+                    )
+                }
+
+                val ritSettings = _chromeState.value.ritSettings
+                val ritSeriesCur = _ritSeries.value
+                if (ritSettings.enabled && !tick.isClosed && ritSeriesCur != null &&
+                    ritSeriesCur.symbol == window.symbol &&
+                    ritSeriesCur.timeframe == window.timeframe &&
+                    ritSeriesCur.finalizedState != null &&
+                    tick.openTimeMs > ritSeriesCur.finalizedState.lastOpenTimeMs
+                ) {
+                    _ritLiveBar.value = RawIntensityIndicator.computeProvisionalFormingBar(
+                        finalizedState = ritSeriesCur.finalizedState,
+                        formingCandle = tick,
+                        timeframe = window.timeframe,
+                        rawSettings = ritSettings
                     )
                 }
             }
@@ -577,6 +608,74 @@ class ChartViewModel(
             ?.let { list[it] }
     }
 
+    private fun recomputeRitSeries(window: MarketWindowState, settings: RawIntensitySettings) {
+        if (!settings.enabled || (window.closedCandles.isEmpty() && window.formingCandle == null)) {
+            _ritSeries.value = RawIntensitySeriesResult(
+                symbol = window.symbol,
+                timeframe = window.timeframe,
+                settings = settings,
+                bars = emptyList(),
+                finalizedState = null
+            )
+            _ritLiveBar.value = null
+            return
+        }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.Default) {
+                RawIntensityIndicator.computeSeries(
+                    symbol = window.symbol,
+                    timeframe = window.timeframe,
+                    candles = window.allCandlesAscending(),
+                    rawSettings = settings
+                )
+            }
+            val currentWindow = windowState.value
+            val currentSettings = _chromeState.value.ritSettings
+            if (result.symbol == currentWindow.symbol &&
+                result.timeframe == currentWindow.timeframe &&
+                result.settings == currentSettings.validated()
+            ) {
+                _ritSeries.value = result
+                val forming = currentWindow.formingCandle
+                _ritLiveBar.value = if (forming != null && result.finalizedState != null &&
+                    forming.openTimeMs > result.finalizedState.lastOpenTimeMs
+                ) {
+                    RawIntensityIndicator.computeProvisionalFormingBar(
+                        finalizedState = result.finalizedState,
+                        formingCandle = forming,
+                        timeframe = currentWindow.timeframe,
+                        rawSettings = currentSettings
+                    )
+                } else {
+                    null
+                }
+            }
+        }
+    }
+
+    fun updateRitSettings(settings: RawIntensitySettings) {
+        val clean = settings.validated()
+        if (clean == _chromeState.value.ritSettings) return
+        prefs.saveRawIntensitySettings(clean)
+        indicatorRegistry.register(RawIntensityIndicator(clean))
+        _chromeState.update { it.copy(ritSettings = clean) }
+        recomputeRitSeries(windowState.value, clean)
+    }
+
+    fun resetRitSettings() {
+        val cur = _chromeState.value.ritSettings
+        updateRitSettings(RawIntensitySettings(enabled = cur.enabled, collapsed = cur.collapsed))
+    }
+
+    fun findRitBarAt(openTimeMs: Long): RawIntensityBarOutput? {
+        val live = _ritLiveBar.value
+        if (live != null && live.openTimeMs == openTimeMs) return live
+        val list = _ritSeries.value?.bars ?: return null
+        return list.binarySearchBy(openTimeMs) { it.openTimeMs }
+            .takeIf { it >= 0 }
+            ?.let { list[it] }
+    }
+
     private fun updateActiveMetadata(symbol: String, list: List<MarketSymbol>) {
         val found = list.firstOrNull { it.symbol.equals(symbol, ignoreCase = true) }
             ?: MarketSymbol.SEED_METADATA.firstOrNull { it.symbol.equals(symbol, ignoreCase = true) }
@@ -593,6 +692,7 @@ class ChartViewModel(
         _crosshair.value = null
         _ravvLiveBar.value = null
         _tsiLiveBar.value = null
+        _ritLiveBar.value = null
         _chromeState.update {
             it.copy(
                 selectedSymbol = clean,
@@ -613,6 +713,7 @@ class ChartViewModel(
         _crosshair.value = null
         _ravvLiveBar.value = null
         _tsiLiveBar.value = null
+        _ritLiveBar.value = null
         _chromeState.update {
             it.copy(
                 selectedTimeframe = timeframe,
