@@ -66,11 +66,6 @@ import com.siam.dmiatrl.chart.selection.ChartToolMode
 import com.siam.dmiatrl.data.model.ConnectionState
 import com.siam.dmiatrl.data.model.DataFreshness
 import com.siam.dmiatrl.data.model.Timeframe
-import android.provider.OpenableColumns
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.material.icons.automirrored.filled.Rule
 import androidx.compose.material.icons.filled.Analytics
 import com.siam.dmiatrl.ui.components.ObservationInspector
 import com.siam.dmiatrl.ui.components.RavvSettingsSheet
@@ -78,7 +73,6 @@ import com.siam.dmiatrl.ui.components.RawIntensitySettingsSheet
 import com.siam.dmiatrl.ui.components.SymbolSearchSheet
 import com.siam.dmiatrl.ui.components.TelemetryLabSheet
 import com.siam.dmiatrl.ui.components.TsiSettingsSheet
-import com.siam.dmiatrl.ui.rules.RuleStudioSheet
 import com.siam.dmiatrl.ui.theme.BearRed
 import com.siam.dmiatrl.ui.theme.BullGreen
 import com.siam.dmiatrl.ui.theme.TabularNumStyle
@@ -103,36 +97,8 @@ fun ChartScreen(viewModel: ChartViewModel) {
     val ritLiveBar by viewModel.ritLiveBar.collectAsStateWithLifecycle()
 
     val telemetryAlignment by viewModel.telemetryAlignment.collectAsStateWithLifecycle()
-    val telemetryHistory by viewModel.telemetryHistory.collectAsStateWithLifecycle()
-    val totalTelemetryCount by viewModel.totalTelemetryCount.collectAsStateWithLifecycle()
-    val chartSnapshots by viewModel.chartSnapshots.collectAsStateWithLifecycle()
-    val totalChartSnapshotCount by viewModel.totalChartSnapshotCount.collectAsStateWithLifecycle()
-    val filterBySymTf by viewModel.filterHistoryBySymbolTf.collectAsStateWithLifecycle()
-    val filterByRange by viewModel.filterHistoryByChartRange.collectAsStateWithLifecycle()
-    val historyDateFilterDays by viewModel.historyDateFilterDays.collectAsStateWithLifecycle()
-    val importProgress by viewModel.importProgress.collectAsStateWithLifecycle()
-    val lastImportSummary by viewModel.lastImportSummary.collectAsStateWithLifecycle()
-    val savedRules by viewModel.savedRules.collectAsStateWithLifecycle()
-    val ruleStudioDraft by viewModel.ruleStudioDraft.collectAsStateWithLifecycle()
-    val isEditingExistingRule by viewModel.isEditingExistingRule.collectAsStateWithLifecycle()
-    val ruleFeedback by viewModel.ruleFeedback.collectAsStateWithLifecycle()
     val telemetryConfig by viewModel.telemetryConfig.collectAsStateWithLifecycle()
     val fullTelemetry by viewModel.fullTelemetry.collectAsStateWithLifecycle()
-
-    val context = LocalContext.current
-    val importLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
-                ?: uri.lastPathSegment?.substringAfterLast('/')
-                ?: "telemetry_import.csv"
-            context.contentResolver.openInputStream(uri)?.let { stream ->
-                viewModel.importTelemetryStream(stream, name)
-            }
-        }
-    }
 
     val scrollController = remember { ChartScrollController() }
     var showSymbolSheet by remember { mutableStateOf(false) }
@@ -174,7 +140,6 @@ fun ChartScreen(viewModel: ChartViewModel) {
             isDarkTheme = chrome.isDarkTheme,
             onOpenSymbolPicker = { showSymbolSheet = true },
             onOpenTelemetryLab = { showTelemetryLab = true },
-            onOpenRuleStudio = { viewModel.openRuleStudioBlank() },
             onToggleTheme = { viewModel.toggleTheme() },
             onRefresh = { viewModel.refresh() }
         )
@@ -381,39 +346,7 @@ fun ChartScreen(viewModel: ChartViewModel) {
             alignedOiContracts = selTsiBar?.alignedOiContracts,
             oiStatusLabel = oiStatusLabel,
             fullTelemetry = fullTelemetry,
-            onSaveSnapshot = { viewModel.saveActiveSelectionObservation() },
-            onCreateRule = { viewModel.openRuleStudioForSelection() }
-        )
-    }
-
-    ruleStudioDraft?.let { draft ->
-        RuleStudioSheet(
-            initialDraft = draft,
-            isEditingExisting = isEditingExistingRule,
-            savedRules = savedRules,
-            activeSelection = chrome.selection,
-            alignment = telemetryAlignment,
-            history = telemetryHistory,
-            chartSnapshots = chartSnapshots,
-            filterBySymbolTf = filterBySymTf,
-            filterByChartRange = filterByRange,
-            dateFilterDays = historyDateFilterDays,
-            importProgress = importProgress,
-            lastImportSummary = lastImportSummary,
-            totalStoredCount = totalTelemetryCount,
-            totalChartSnapshotCount = totalChartSnapshotCount,
-            feedbackMessage = ruleFeedback,
-            onToggleFilterSymbolTf = { viewModel.toggleHistoryFilterSymbolTf() },
-            onToggleFilterRange = { viewModel.toggleHistoryFilterRange() },
-            onSelectDateFilterDays = { days -> viewModel.setHistoryDateFilterDays(days) },
-            onTriggerImport = { importLauncher.launch(arrayOf("*/*")) },
-            onDeleteChartSnapshot = { id -> viewModel.deleteChartSnapshot(id) },
-            onSave = { rule, isEdit -> viewModel.saveRule(rule, isEdit) },
-            onDuplicate = { id -> viewModel.duplicateRule(id) },
-            onDelete = { id -> viewModel.deleteRule(id) },
-            onOpenSavedRule = { r -> viewModel.openSavedRule(r) },
-            onClearFeedback = { viewModel.clearRuleFeedback() },
-            onDismiss = { viewModel.closeRuleStudio() }
+            onSaveSnapshot = { viewModel.saveActiveSelectionObservation() }
         )
     }
 
@@ -478,7 +411,6 @@ private fun TopChartHeader(
     isDarkTheme: Boolean,
     onOpenSymbolPicker: () -> Unit,
     onOpenTelemetryLab: () -> Unit,
-    onOpenRuleStudio: () -> Unit,
     onToggleTheme: () -> Unit,
     onRefresh: () -> Unit
 ) {
@@ -510,14 +442,6 @@ private fun TopChartHeader(
                         Icon(
                             imageVector = Icons.Default.Analytics,
                             contentDescription = "Open Telemetry Cards 1-9",
-                            modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    IconButton(onClick = onOpenRuleStudio, modifier = Modifier.size(34.dp)) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Rule,
-                            contentDescription = "Open Rule Studio",
                             modifier = Modifier.size(18.dp),
                             tint = MaterialTheme.colorScheme.primary
                         )

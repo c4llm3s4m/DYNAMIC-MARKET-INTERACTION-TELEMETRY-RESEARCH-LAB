@@ -37,8 +37,6 @@ import com.siam.dmiatrl.engine.FullTelemetryState
 import com.siam.dmiatrl.telemetry.IndicatorBarSnapshot
 import com.siam.dmiatrl.telemetry.TelemetryAvailability
 import com.siam.dmiatrl.telemetry.TelemetrySnapshot
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import java.util.Locale
 import com.siam.dmiatrl.ui.theme.BearRed
@@ -65,8 +63,7 @@ fun ObservationInspector(
     alignedOiContracts: Double? = null,
     oiStatusLabel: String? = null,
     fullTelemetry: FullTelemetryState? = null,
-    onSaveSnapshot: (() -> Unit)? = null,
-    onCreateRule: (() -> Unit)? = null
+    onSaveSnapshot: (() -> Unit)? = null
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -224,7 +221,7 @@ fun ObservationInspector(
                             }
                         }
 
-                        if (onCreateRule != null) {
+                        if (onSaveSnapshot != null && selection !is ChartSelection.PriceSelection) {
                             Spacer(modifier = Modifier.height(10.dp))
                             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
                             Spacer(modifier = Modifier.height(8.dp))
@@ -245,18 +242,8 @@ fun ObservationInspector(
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = avColor
                                 )
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    if (onSaveSnapshot != null && selection !is ChartSelection.PriceSelection) {
-                                        OutlinedButton(onClick = onSaveSnapshot) {
-                                            Text("Save Observation", style = MaterialTheme.typography.labelSmall)
-                                        }
-                                    }
-                                    Button(
-                                        onClick = onCreateRule,
-                                        contentPadding = ButtonDefaults.ContentPadding
-                                    ) {
-                                        Text("Create Rule", style = MaterialTheme.typography.labelMedium)
-                                    }
+                                OutlinedButton(onClick = onSaveSnapshot) {
+                                    Text("Save Observation", style = MaterialTheme.typography.labelSmall)
                                 }
                             }
                         }

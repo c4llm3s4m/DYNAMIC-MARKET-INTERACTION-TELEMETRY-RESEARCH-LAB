@@ -14,10 +14,6 @@ interface TelemetryContextProvider {
     suspend fun fetchTelemetryAt(selection: ChartSelection): TelemetryLookupPlaceholder
 }
 
-interface ResearchRuleAnchor {
-    suspend fun createRuleDraftFrom(selection: ChartSelection): String
-}
-
 interface SrInteractionProbe {
     suspend fun inspectInteraction(selection: ChartSelection): SrProbePlaceholder
 }

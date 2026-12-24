@@ -39,27 +39,8 @@ enum class TelemetryAvailability(val label: String) {
     STALE("STALE")
 }
 
-@Serializable
-enum class ConditionOperator(val symbol: String, val label: String) {
-    GT(">", "Greater than"),
-    GTE(">=", "At least"),
-    LT("<", "Less than"),
-    LTE("<=", "At most"),
-    EQ("==", "Equals"),
-    NEQ("!=", "Not equals"),
-    BETWEEN("between", "Between [min, max]"),
-    APPROX_EQ("≈", "Within tolerance");
-
-    companion object {
-        val NUMERIC_OPS = listOf(GT, GTE, LT, LTE, EQ, NEQ, BETWEEN, APPROX_EQ)
-        val ENUM_OPS = listOf(EQ, NEQ)
-        val BOOLEAN_OPS = listOf(EQ)
-    }
-}
-
 /**
  * Metadata describing a single verified telemetry or chart-indicator field.
- * Single source of truth for Visual Condition Builder, JSON validation, and History picker.
  */
 data class TelemetryFieldDef(
     val id: String,
@@ -80,14 +61,7 @@ data class TelemetryFieldDef(
     val unsupportedReason: String? = null,
     val methodologyTag: String = "",
     val description: String = ""
-) {
-    val supportedOperators: List<ConditionOperator>
-        get() = when (type) {
-            TelemetryFieldType.NUMBER -> ConditionOperator.NUMERIC_OPS
-            TelemetryFieldType.ENUM -> ConditionOperator.ENUM_OPS
-            TelemetryFieldType.BOOLEAN -> ConditionOperator.BOOLEAN_OPS
-        }
-}
+)
 
 /**
  * Immutable historical telemetry snapshot imported from PerpRadarScanner ML Harvest CSV

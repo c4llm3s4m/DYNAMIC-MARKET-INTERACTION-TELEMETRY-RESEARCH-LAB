@@ -43,13 +43,8 @@ import com.siam.dmiatrl.indicator.tsi.TsiBarOutput
 import com.siam.dmiatrl.indicator.tsi.TsiIndicator
 import com.siam.dmiatrl.indicator.tsi.TsiSeriesResult
 import com.siam.dmiatrl.indicator.tsi.TsiSettings
-import com.siam.dmiatrl.rule.ResearchRule
-import com.siam.dmiatrl.rule.RuleAnchorProvenance
-import com.siam.dmiatrl.rule.SavedRuleRecord
-import com.siam.dmiatrl.rule.SqliteRuleStore
 import com.siam.dmiatrl.telemetry.IndicatorBarSnapshot
 import com.siam.dmiatrl.telemetry.IndicatorTelemetryResolver
-import com.siam.dmiatrl.telemetry.ObservationSourceType
 import com.siam.dmiatrl.telemetry.SavedChartSnapshot
 import com.siam.dmiatrl.telemetry.SqliteTelemetryStore
 import com.siam.dmiatrl.telemetry.TelemetryAlignmentResult
@@ -110,7 +105,6 @@ class ChartViewModel(
     private val oiCache = SqliteOiCache(application)
     private val telemetryStore = SqliteTelemetryStore(application)
     private val telemetryImporter = TelemetryImportService(telemetryStore)
-    private val ruleStore = SqliteRuleStore(application)
     private val stateJson = Json { ignoreUnknownKeys = true }
     private val api = BinanceFuturesApi()
 
@@ -193,18 +187,6 @@ class ChartViewModel(
     private val _lastImportSummary = MutableStateFlow<TelemetryImportSummary?>(null)
     val lastImportSummary: StateFlow<TelemetryImportSummary?> = _lastImportSummary.asStateFlow()
 
-    private val _savedRules = MutableStateFlow<List<SavedRuleRecord>>(emptyList())
-    val savedRules: StateFlow<List<SavedRuleRecord>> = _savedRules.asStateFlow()
-
-    private val _ruleStudioDraft = MutableStateFlow<ResearchRule?>(null)
-    val ruleStudioDraft: StateFlow<ResearchRule?> = _ruleStudioDraft.asStateFlow()
-
-    private val _isEditingExistingRule = MutableStateFlow(false)
-    val isEditingExistingRule: StateFlow<Boolean> = _isEditingExistingRule.asStateFlow()
-
-    private val _ruleFeedback = MutableStateFlow<String?>(null)
-    val ruleFeedback: StateFlow<String?> = _ruleFeedback.asStateFlow()
-
     // Full tunable Card 1–9 + VALT telemetry state
     private val _telemetryConfig = MutableStateFlow(prefs.getTelemetryConfig())
     val telemetryConfig: StateFlow<TelemetryConfig> = _telemetryConfig.asStateFlow()
@@ -248,7 +230,6 @@ class ChartViewModel(
         repository.selectMarket(initial.selectedSymbol, initial.selectedTimeframe)
         syncOiHistory(initial.selectedSymbol, initial.selectedTimeframe, force = true)
         syncTelemetryExtras(initial.selectedSymbol, initial.selectedTimeframe, force = true)
-        refreshSavedRules()
         refreshTelemetryCountAndHistory()
         initial.selection?.let { refreshTelemetryAlignment(it) }
 
@@ -1010,12 +991,6 @@ class ChartViewModel(
         }
     }
 
-    fun refreshSavedRules() {
-        viewModelScope.launch {
-            _savedRules.value = ruleStore.listRules()
-        }
-    }
-
     private fun refreshTelemetryCountAndHistory() {
         viewModelScope.launch {
             _totalTelemetryCount.value = telemetryStore.countAll()
@@ -1096,7 +1071,6 @@ class ChartViewModel(
                     "Saved $inserted range observations (${snapshots.first().sourceType.label})"
             }
             _chromeState.update { it.copy(statusNotice = label) }
-            _ruleFeedback.value = label
         }
     }
 
@@ -1171,7 +1145,6 @@ class ChartViewModel(
 
     fun importTelemetryStream(stream: InputStream, sourceName: String) {
         viewModelScope.launch {
-            _ruleFeedback.value = null
             try {
                 stream.use { input ->
                     val summary = telemetryImporter.importStream(
@@ -1180,137 +1153,12 @@ class ChartViewModel(
                         onProgress = { _importProgress.value = it }
                     )
                     _lastImportSummary.value = summary
-                    _ruleFeedback.value = summary.headline
                 }
                 refreshTelemetryCountAndHistory()
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 _importProgress.value = TelemetryImportProgress(isImporting = false)
-                _ruleFeedback.value = "Import failed: ${e.message ?: "Unreadable file"}"
             }
         }
-    }
-
-    fun openRuleStudioForSelection() {
-        val sel = _chromeState.value.selection
-        if (sel != null) refreshTelemetryAlignment(sel)
-        val al = _telemetryAlignment.value
-        val prov = sel?.let {
-            val scannerSnaps = al?.snapshots.orEmpty()
-            val ids = when {
-                scannerSnaps.isNotEmpty() -> scannerSnaps.map { s -> s.observationId }
-                it is ChartSelection.CandleSelection -> listOf(
-                    IndicatorTelemetryResolver.computeChartSnapshotId(
-                        symbol = it.symbol,
-                        timeframe = it.timeframe,
-                        barOpenTimeMs = it.openTimeMs,
-                        sourceType = if (it.isClosed) {
-                            ObservationSourceType.DMIATRL_HISTORICAL_RECONSTRUCTION
-                        } else {
-                            ObservationSourceType.DMIATRL_LIVE_CAPTURE
-                        },
-                        isClosed = it.isClosed
-                    )
-                )
-                else -> emptyList()
-            }
-            val srcTag = scannerSnaps.firstOrNull()?.let { ObservationSourceType.SCANNER_IMPORTED_CAPTURE.label }
-                ?: if (it is ChartSelection.CandleSelection && !it.isClosed) {
-                    ObservationSourceType.DMIATRL_LIVE_CAPTURE.label
-                } else {
-                    ObservationSourceType.DMIATRL_HISTORICAL_RECONSTRUCTION.label
-                }
-            RuleAnchorProvenance.fromSelection(
-                selection = it,
-                observationIds = ids,
-                availability = al?.availability ?: TelemetryAvailability.NO_DATA,
-                sourceSummary = srcTag
-            )
-        }
-        _isEditingExistingRule.value = false
-        _ruleFeedback.value = null
-        _ruleStudioDraft.value = ResearchRule(
-            name = sel?.let { "${it.symbol} ${it.timeframe.label} Rule" } ?: "Untitled Rule",
-            symbolScope = sel?.symbol ?: _chromeState.value.selectedSymbol,
-            timeframeScope = sel?.timeframe ?: _chromeState.value.selectedTimeframe,
-            provenance = prov
-        )
-        refreshTelemetryCountAndHistory()
-        refreshSavedRules()
-    }
-
-    fun openRuleStudioBlank() {
-        _isEditingExistingRule.value = false
-        _ruleFeedback.value = null
-        _ruleStudioDraft.value = ResearchRule(
-            name = "${_chromeState.value.selectedSymbol} ${_chromeState.value.selectedTimeframe.label} Rule",
-            symbolScope = _chromeState.value.selectedSymbol,
-            timeframeScope = _chromeState.value.selectedTimeframe
-        )
-        refreshTelemetryCountAndHistory()
-        refreshSavedRules()
-    }
-
-    fun openSavedRule(rule: ResearchRule) {
-        _isEditingExistingRule.value = true
-        _ruleFeedback.value = null
-        _ruleStudioDraft.value = rule
-    }
-
-    fun closeRuleStudio() {
-        _ruleStudioDraft.value = null
-        _ruleFeedback.value = null
-    }
-
-    fun saveRule(rule: ResearchRule, allowUpdateExisting: Boolean) {
-        viewModelScope.launch {
-            when (val res = ruleStore.saveRule(rule, allowUpdateExisting)) {
-                is SqliteRuleStore.SaveResult.Saved -> {
-                    _isEditingExistingRule.value = true
-                    _ruleStudioDraft.value = res.rule
-                    _ruleFeedback.value = "Saved '${res.rule.name}' (rev ${res.rule.revision})."
-                    refreshSavedRules()
-                }
-                is SqliteRuleStore.SaveResult.Rejected -> {
-                    _ruleFeedback.value = "Save rejected: ${res.message}"
-                }
-            }
-        }
-    }
-
-    fun duplicateRule(id: String) {
-        viewModelScope.launch {
-            when (val res = ruleStore.duplicateRule(id)) {
-                is SqliteRuleStore.SaveResult.Saved -> {
-                    _isEditingExistingRule.value = true
-                    _ruleStudioDraft.value = res.rule
-                    _ruleFeedback.value = "Duplicated as '${res.rule.name}' (rev 1)."
-                    refreshSavedRules()
-                }
-                is SqliteRuleStore.SaveResult.Rejected -> {
-                    _ruleFeedback.value = "Duplicate failed: ${res.message}"
-                }
-            }
-        }
-    }
-
-    fun deleteRule(id: String) {
-        viewModelScope.launch {
-            val ok = ruleStore.deleteRule(id)
-            _ruleFeedback.value = if (ok) "Rule deleted." else "Rule not found."
-            if (_ruleStudioDraft.value?.id == id) {
-                _ruleStudioDraft.value = ResearchRule(
-                    name = "${_chromeState.value.selectedSymbol} ${_chromeState.value.selectedTimeframe.label} Rule",
-                    symbolScope = _chromeState.value.selectedSymbol,
-                    timeframeScope = _chromeState.value.selectedTimeframe
-                )
-                _isEditingExistingRule.value = false
-            }
-            refreshSavedRules()
-        }
-    }
-
-    fun clearRuleFeedback() {
-        _ruleFeedback.value = null
     }
 
     // ==================== CARD 1-9 TUNABLE TELEMETRY ENGINE ====================
@@ -1445,7 +1293,6 @@ class ChartViewModel(
         cache.close()
         oiCache.close()
         telemetryStore.close()
-        ruleStore.close()
         super.onCleared()
     }
 
