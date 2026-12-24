@@ -36,19 +36,12 @@ import androidx.compose.ui.unit.dp
 import com.siam.dmiatrl.data.model.Timeframe
 import com.siam.dmiatrl.harvester.RecordedTelemetryEvent
 import com.siam.dmiatrl.harvester.RecordingStatus
-import com.siam.dmiatrl.rule.MatchMode
 import com.siam.dmiatrl.rule.ResearchRule
-import com.siam.dmiatrl.rule.RuleAnchorProvenance
-import com.siam.dmiatrl.rule.RuleCondition
-import com.siam.dmiatrl.rule.RuleConditionGroup
 import com.siam.dmiatrl.rule.RuleDirection
-import com.siam.dmiatrl.rule.RuleLogicOp
-import com.siam.dmiatrl.telemetry.ConditionOperator
+import com.siam.dmiatrl.rule.TrajectoryRowObservation
 import com.siam.dmiatrl.telemetry.ObservationSourceType
 import com.siam.dmiatrl.telemetry.SavedChartSnapshot
 import com.siam.dmiatrl.telemetry.TelemetryAvailability
-import com.siam.dmiatrl.telemetry.TelemetryFieldCatalog
-import com.siam.dmiatrl.telemetry.TelemetryFieldType
 import com.siam.dmiatrl.telemetry.TelemetryImportProgress
 import com.siam.dmiatrl.telemetry.TelemetryImportSummary
 import com.siam.dmiatrl.telemetry.TelemetrySnapshot
@@ -57,7 +50,8 @@ import com.siam.dmiatrl.ui.theme.BullGreen
 import com.siam.dmiatrl.ui.theme.TabularNumStyle
 import com.siam.dmiatrl.ui.theme.WarnAmber
 import com.siam.dmiatrl.ui.utils.FormatUtils
-import java.util.UUID
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 
 /** Unified display row preserving exact source provenance — never silently merges records. */
 private data class UnifiedHistoryRow(
@@ -104,6 +98,8 @@ fun HistoryTab(
     var statusFilter by remember { mutableStateOf<RecordingStatus?>(null) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var inspectingEvent by remember { mutableStateOf<RecordedTelemetryEvent?>(null) }
+    var inspectingRowObs by remember { mutableStateOf<TrajectoryRowObservation?>(null) }
+    var showMultiInspectDialog by remember { mutableStateOf(false) }
 
     val allRows = remember(scannerHistory, chartSnapshots, ruleEvents, independentObs) {
         val list = ArrayList<UnifiedHistoryRow>()
@@ -298,17 +294,23 @@ fun HistoryTab(
             }
 
             if (selectedIds.isNotEmpty()) {
-                val chosen = filtered.filter { it.id in selectedIds }
-                Button(
-                    onClick = {
-                        if (chosen.isNotEmpty()) {
-                            onSeedRuleFromRows(seedRuleFromHistoryRows(chosen))
-                            selectedIds = emptySet()
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Seed New Rule from ${chosen.size} Selected Row(s) (No auto-enable)")
+                val chosen = filtered.filter { it.id in selectedIds }.sortedBy { it.timestampMs }
+                if (chosen.size == 1) {
+                    Button(
+                        onClick = {
+                            inspectingRowObs = toRowObservation(chosen.first())
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Inspect & Create Rule from Selected Row")
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = { showMultiInspectDialog = true },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Inspect Selected (${chosen.size}) — Sequence rules unsupported")
+                    }
                 }
             }
         }
@@ -418,7 +420,79 @@ fun HistoryTab(
     if (targetEv != null) {
         TrajectoryDialog(
             event = targetEv,
+            onCreateRuleDraft = { draft ->
+                onSeedRuleFromRows(draft)
+                selectedIds = emptySet()
+            },
             onDismiss = { inspectingEvent = null }
+        )
+    }
+
+    val rowObs = inspectingRowObs
+    if (rowObs != null) {
+        RowTelemetryInspectorDialog(
+            observation = rowObs,
+            onCreateRuleDraft = { draft ->
+                onSeedRuleFromRows(draft)
+                selectedIds = emptySet()
+                inspectingRowObs = null
+            },
+            onDismiss = { inspectingRowObs = null }
+        )
+    }
+
+    if (showMultiInspectDialog) {
+        val chosen = filtered.filter { it.id in selectedIds }.sortedBy { it.timestampMs }
+        AlertDialog(
+            containerColor = TerminalPalette.CardBg,
+            onDismissRequest = { showMultiInspectDialog = false },
+            title = {
+                Text(
+                    "Selected Rows (${chosen.size})",
+                    color = TerminalPalette.TextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Sequence rule creation is unsupported in this version. Multi-row selection is inspect-only and never silently reduces to the latest row. Select 1 row to create a rule.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TerminalPalette.Amber
+                    )
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(chosen, key = { it.id }) { row ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "${shortSourceLabel(row.sourceType)} · ${row.symbol} ${row.timeframe.label} · ${FormatUtils.formatTimestampUtc(row.timestampMs)}",
+                                    style = MaterialTheme.typography.labelSmall.merge(TabularNumStyle),
+                                    color = TerminalPalette.TextPrimary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = row.summaryLine,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TerminalPalette.TextSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showMultiInspectDialog = false }) {
+                    Text("Close", color = TerminalPalette.Cyan)
+                }
+            }
         )
     }
 }
@@ -440,71 +514,24 @@ private fun sourceColor(src: ObservationSourceType): Color = when (src) {
 }
 
 /**
- * Explicitly seeds a disabled [ResearchRule] draft from selected chronological observations
- * using reference values from the latest selected row WITHOUT creating sequence-matching logic
- * or enabling monitoring automatically.
+ * Converts a single [UnifiedHistoryRow] into a [TrajectoryRowObservation] for user-controlled
+ * inspection and field selection in [RowTelemetryInspectorDialog] (zero predefined fields).
  */
-private fun seedRuleFromHistoryRows(rows: List<UnifiedHistoryRow>): ResearchRule {
-    val sorted = rows.sortedBy { it.timestampMs }
-    val latest = sorted.last()
-    val conditions = ArrayList<RuleCondition>()
-
-    // Seed up to 4 verified supported fields present on the reference row (never RAVV).
-    val candidateNums = listOf(
-        "scanner.structuralDirectionScore",
-        "scanner.tacticalDirectionScore",
-        "scanner.inventoryScore",
-        "scanner.crowdingRiskScore",
-        "scanner.tradeabilityScore"
+private fun toRowObservation(row: UnifiedHistoryRow): TrajectoryRowObservation =
+    TrajectoryRowObservation(
+        eventId = row.recordedEvent?.eventId ?: row.id,
+        observationId = row.id,
+        symbol = row.symbol,
+        timeframe = row.timeframe,
+        timestampMs = row.timestampMs,
+        barOpenTimeMs = row.recordedEvent?.barOpenTimeMs ?: row.timestampMs,
+        stepOffset = 0,
+        relativeStepLabel = if (row.recordedEvent != null) "t0" else "row",
+        isClosed = row.isClosed ?: false,
+        sourceType = row.sourceType,
+        availability = row.availability,
+        numericValues = row.numericValues,
+        enumValues = row.enumValues,
+        booleanValues = row.booleanValues,
+        missingFieldIds = row.recordedEvent?.missingFields?.toSet() ?: emptySet()
     )
-    for (fid in candidateNums) {
-        val v = latest.numericValues[fid]?.takeIf { it.isFinite() } ?: continue
-        val def = TelemetryFieldCatalog.findById(fid) ?: continue
-        if (!def.supported) continue
-        conditions.add(
-            RuleCondition(
-                fieldId = fid,
-                type = TelemetryFieldType.NUMBER,
-                operator = ConditionOperator.GTE,
-                numericValue = v,
-                matchMode = MatchMode.EXACT,
-                referenceValueRaw = v.toString()
-            )
-        )
-        if (conditions.size >= 4) break
-    }
-    latest.enumValues["scanner.confirmedStage"]?.let { stage ->
-        conditions.add(
-            RuleCondition(
-                fieldId = "scanner.confirmedStage",
-                type = TelemetryFieldType.ENUM,
-                operator = ConditionOperator.EQ,
-                enumValue = stage,
-                referenceValueRaw = stage
-            )
-        )
-    }
-
-    return ResearchRule(
-        id = UUID.randomUUID().toString(),
-        name = "Rule from ${latest.symbol} ${latest.timeframe.label}",
-        revision = 1,
-        enabled = false,
-        direction = RuleDirection.NEUTRAL,
-        symbolScope = latest.symbol,
-        timeframeScope = latest.timeframe,
-        rootLogic = RuleLogicOp.AND,
-        groups = listOf(RuleConditionGroup(id = "grp-1", logic = RuleLogicOp.AND, conditions = conditions)),
-        provenance = RuleAnchorProvenance(
-            selectionType = if (sorted.size > 1) "HISTORY_MULTI" else "HISTORY_SINGLE",
-            symbol = latest.symbol,
-            timeframe = latest.timeframe,
-            anchorStartMs = sorted.first().timestampMs,
-            anchorEndMs = latest.timestampMs,
-            selectedObservationIds = sorted.map { it.id },
-            telemetryAvailability = latest.availability,
-            sourceSummary = sorted.joinToString(",") { it.sourceType.label }.take(120)
-        ),
-        notes = "Seeded from ${sorted.size} history row(s); adjust thresholds/operators manually."
-    )
-}

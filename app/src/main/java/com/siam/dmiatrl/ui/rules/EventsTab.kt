@@ -45,25 +45,31 @@ import androidx.compose.ui.unit.sp
 import com.siam.dmiatrl.harvester.ExportSchemaMetadata
 import com.siam.dmiatrl.harvester.RecordedTelemetryEvent
 import com.siam.dmiatrl.harvester.TrajectoryFormatter
+import com.siam.dmiatrl.rule.ResearchRule
 import com.siam.dmiatrl.rule.RuleDirection
+import com.siam.dmiatrl.rule.TrajectoryRowObservation
+import com.siam.dmiatrl.rule.TrajectoryRowSelector
 import java.util.Locale
 
 /**
  * PerpRadarScanner-style dark trading terminal **Events** feed.
  * Zero raw monospace debug dumps — structured card hierarchy, semantic score pills,
  * honest status pills (`PARTIAL` amber when missing > 0), and inline 10-column timeline.
+ * Every trajectory row (`t-N`, `t0`, `t+N`) is clickable to inspect telemetry or create a rule.
  */
 @Composable
 fun EventsTab(
     events: List<RecordedTelemetryEvent>,
     onCopyCsv: (String) -> Unit = {},
     onShareCsv: (String) -> Unit = {},
+    onCreateRuleDraft: (ResearchRule) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var symbolQuery by remember { mutableStateOf("") }
     var selectedRuleFilter by remember { mutableStateOf<String?>(null) }
     var expandedId by remember { mutableStateOf<String?>(null) }
     var dialogEvent by remember { mutableStateOf<RecordedTelemetryEvent?>(null) }
+    var selectedRowObs by remember { mutableStateOf<TrajectoryRowObservation?>(null) }
 
     val ruleNames = remember(events) {
         events.mapNotNull { it.ruleName?.takeIf { n -> n.isNotBlank() } }.distinct().sorted()
@@ -140,7 +146,8 @@ fun EventsTab(
                         onToggleExpand = { expandedId = if (expandedId == ev.eventId) null else ev.eventId },
                         onCopyCsv = { onCopyCsv(buildEventCsv(ev)) },
                         onShareCsv = { onShareCsv(buildEventCsv(ev)) },
-                        onOpenFullTrajectory = { dialogEvent = ev }
+                        onOpenFullTrajectory = { dialogEvent = ev },
+                        onSelectRow = { obs -> selectedRowObs = obs }
                     )
                 }
             }
@@ -149,7 +156,23 @@ fun EventsTab(
 
     val target = dialogEvent
     if (target != null) {
-        TrajectoryDialog(event = target, onDismiss = { dialogEvent = null })
+        TrajectoryDialog(
+            event = target,
+            onCreateRuleDraft = onCreateRuleDraft,
+            onDismiss = { dialogEvent = null }
+        )
+    }
+
+    val rowObs = selectedRowObs
+    if (rowObs != null) {
+        RowTelemetryInspectorDialog(
+            observation = rowObs,
+            onCreateRuleDraft = { draft ->
+                onCreateRuleDraft(draft)
+                selectedRowObs = null
+            },
+            onDismiss = { selectedRowObs = null }
+        )
     }
 }
 
@@ -160,7 +183,8 @@ private fun TerminalEventCard(
     onToggleExpand: () -> Unit,
     onCopyCsv: () -> Unit,
     onShareCsv: () -> Unit,
-    onOpenFullTrajectory: () -> Unit
+    onOpenFullTrajectory: () -> Unit,
+    onSelectRow: (TrajectoryRowObservation) -> Unit
 ) {
     val nums = event.numericValues
     val enums = event.enumValues
@@ -359,7 +383,8 @@ private fun TerminalEventCard(
                                 Text("FLAG", color = TerminalPalette.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(64.dp))
                             }
                             HorizontalDivider(color = TerminalPalette.Border)
-                            rows.forEach { r ->
+                            rows.forEachIndexed { idx, r ->
+                                val stepOffset = idx - event.preTriggerPoints.size
                                 val oiColor = signedColor(r.oiDeltaText)
                                 val flColor = signedColor(r.flowText)
                                 val rowBg = if (r.isTriggerRow) TerminalPalette.Cyan.copy(alpha = 0.08f) else TerminalPalette.InnerBg
@@ -367,6 +392,11 @@ private fun TerminalEventCard(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .background(rowBg)
+                                        .clickable {
+                                            TrajectoryRowSelector
+                                                .fromRecordedEventRow(event, stepOffset)
+                                                ?.let(onSelectRow)
+                                        }
                                         .drawBehind {
                                             if (r.isTriggerRow) {
                                                 drawRect(

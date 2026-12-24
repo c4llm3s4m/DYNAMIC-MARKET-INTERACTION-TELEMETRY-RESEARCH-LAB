@@ -82,7 +82,10 @@ data class RuleAnchorProvenance(
     val referenceTimestampMs: Long? = null,
     val selectedObservationIds: List<String> = emptyList(),
     val telemetryAvailability: TelemetryAvailability = TelemetryAvailability.NO_DATA,
-    val sourceSummary: String = ""
+    val sourceSummary: String = "",
+    val sourceEventId: String? = null,
+    val relativeStepLabel: String? = null,
+    val sourceClassification: String? = null
 ) {
     companion object {
         fun fromSelection(

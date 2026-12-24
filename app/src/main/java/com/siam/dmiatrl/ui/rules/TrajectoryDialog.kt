@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -36,21 +35,33 @@ import com.siam.dmiatrl.harvester.RecordedTelemetryEvent
 import com.siam.dmiatrl.harvester.TrajectoryFormatter
 import com.siam.dmiatrl.ui.theme.TabularNumStyle
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.siam.dmiatrl.rule.ResearchRule
+import com.siam.dmiatrl.rule.TrajectoryRowObservation
+import com.siam.dmiatrl.rule.TrajectoryRowSelector
+
 /**
  * Responsive, clip-free trajectory table for a [RecordedTelemetryEvent].
  *
  * - Uses pre-formatted [TrajectoryFormatter] rows remembered on `(preTriggerPoints, postTriggerPoints, eventId)`.
+ * - Every row (`t-N`, `t0`, `t+N`) is selectable to open [RowTelemetryInspectorDialog].
  * - Switches between weighted tablet columns (`>= 600.dp`) and `horizontalScroll` fixed columns on narrow screens.
  * - Uses `.clip(shape)` + `.drawBehind` for the left `t0` accent bar (never `height(IntrinsicSize.Min)`).
  */
 @Composable
 fun TrajectoryDialog(
     event: RecordedTelemetryEvent,
+    onCreateRuleDraft: ((ResearchRule) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val rows = remember(event.eventId, event.preTriggerPoints, event.postTriggerPoints) {
         TrajectoryFormatter.formatRows(event)
     }
+    var selectedObs by remember { mutableStateOf<TrajectoryRowObservation?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -63,7 +74,7 @@ fun TrajectoryDialog(
         text = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = "${event.sourceType.label} · pre=${event.preTriggerPoints.size} post=${event.postTriggerPoints.size} · ${event.recordingStatus.label}",
+                    text = "${event.sourceType.label} · pre=${event.preTriggerPoints.size} post=${event.postTriggerPoints.size} · ${event.recordingStatus.label} · Tap any row to inspect",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -80,8 +91,15 @@ fun TrajectoryDialog(
                                     .fillMaxWidth()
                                     .heightIn(max = 320.dp)
                             ) {
-                                items(rows) { row ->
-                                    TrajectoryDataRow(row = row, isWide = isWide)
+                                itemsIndexed(rows) { idx, row ->
+                                    val stepOffset = idx - event.preTriggerPoints.size
+                                    TrajectoryDataRow(
+                                        row = row,
+                                        isWide = isWide,
+                                        onClick = {
+                                            selectedObs = TrajectoryRowSelector.fromRecordedEventRow(event, stepOffset)
+                                        }
+                                    )
                                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                                 }
                             }
@@ -106,6 +124,19 @@ fun TrajectoryDialog(
             TextButton(onClick = onDismiss) { Text("Close") }
         }
     )
+
+    val obs = selectedObs
+    if (obs != null) {
+        RowTelemetryInspectorDialog(
+            observation = obs,
+            onCreateRuleDraft = { draft ->
+                onCreateRuleDraft?.invoke(draft)
+                selectedObs = null
+                onDismiss()
+            },
+            onDismiss = { selectedObs = null }
+        )
+    }
 }
 
 @Composable
@@ -131,7 +162,8 @@ private fun TrajectoryHeaderRow(isWide: Boolean) {
 @Composable
 private fun TrajectoryDataRow(
     row: FormattedTrajectoryRow,
-    isWide: Boolean
+    isWide: Boolean,
+    onClick: () -> Unit
 ) {
     val accentColor = MaterialTheme.colorScheme.primary
     val bgColor = if (row.isTriggerRow) {
@@ -147,6 +179,7 @@ private fun TrajectoryDataRow(
             .fillMaxWidth()
             .clip(rowShape)
             .background(bgColor)
+            .clickable(onClick = onClick)
             .drawBehind {
                 if (row.isTriggerRow) {
                     drawRect(color = accentColor, size = Size(width = 4.dp.toPx(), height = size.height))

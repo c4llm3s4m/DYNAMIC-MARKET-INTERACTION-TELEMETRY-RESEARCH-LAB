@@ -51,11 +51,15 @@ import com.siam.dmiatrl.harvester.OutcomeSummaryStats
 import com.siam.dmiatrl.harvester.OutcomeTrajectoryFormatter
 import com.siam.dmiatrl.harvester.TrackedOutcome
 import com.siam.dmiatrl.harvester.TrajectoryFormatter
+import com.siam.dmiatrl.rule.ResearchRule
 import com.siam.dmiatrl.rule.RuleDirection
+import com.siam.dmiatrl.rule.TrajectoryRowObservation
+import com.siam.dmiatrl.rule.TrajectoryRowSelector
 import java.util.Locale
 
 /**
  * Dark trading terminal **Outcomes** tracker matching PerpRadarScanner.
+ * Every trajectory row (`t-N`, `t0`, `t+N`) is clickable to inspect telemetry or create a rule.
  */
 @Composable
 fun OutcomesTab(
@@ -65,6 +69,7 @@ fun OutcomesTab(
     onShareCsv: (String) -> Unit,
     onSaveTrajectories: () -> Unit,
     onClearResolved: () -> Unit,
+    onCreateRuleDraft: (ResearchRule) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var statusFilter by remember { mutableStateOf<OutcomeStatus?>(null) }
@@ -72,6 +77,7 @@ fun OutcomesTab(
     var expandedId by remember { mutableStateOf<String?>(null) }
     var showRawScoresFor by remember { mutableStateOf<Set<String>>(emptySet()) }
     var confirmClear by remember { mutableStateOf(false) }
+    var selectedRowObs by remember { mutableStateOf<TrajectoryRowObservation?>(null) }
 
     val filtered = remember(outcomes, statusFilter, symbolQuery) {
         val q = symbolQuery.trim().uppercase(Locale.US)
@@ -329,10 +335,21 @@ fun OutcomesTab(
                                             .horizontalScroll(rememberScrollState())
                                     ) {
                                         Column(modifier = Modifier.width(860.dp)) {
+                                            val sortedPoints = remember(o.outcomeId, o.scanPoints) {
+                                                o.scanPoints.sortedBy { it.stepOffset }
+                                            }
                                             TenColHeader()
                                             HorizontalDivider(color = TerminalPalette.Border)
-                                            formattedRows.forEach { r ->
-                                                TenColRow(r)
+                                            formattedRows.forEachIndexed { idx, r ->
+                                                val pt = sortedPoints.getOrNull(idx)
+                                                TenColRow(
+                                                    row = r,
+                                                    onClick = pt?.let {
+                                                        {
+                                                            selectedRowObs = TrajectoryRowSelector.fromOutcomeScanPoint(o, it)
+                                                        }
+                                                    }
+                                                )
                                                 HorizontalDivider(color = TerminalPalette.BorderSubtle)
                                             }
                                         }
@@ -344,6 +361,18 @@ fun OutcomesTab(
                 }
             }
         }
+    }
+
+    val rowObs = selectedRowObs
+    if (rowObs != null) {
+        RowTelemetryInspectorDialog(
+            observation = rowObs,
+            onCreateRuleDraft = { draft ->
+                onCreateRuleDraft(draft)
+                selectedRowObs = null
+            },
+            onDismiss = { selectedRowObs = null }
+        )
     }
 
     if (confirmClear) {
@@ -389,7 +418,10 @@ private fun TenColHeader() {
 }
 
 @Composable
-private fun TenColRow(row: FormattedOutcomeRow) {
+private fun TenColRow(
+    row: FormattedOutcomeRow,
+    onClick: (() -> Unit)? = null
+) {
     val bg = if (row.isTriggerRow) TerminalPalette.Cyan.copy(alpha = 0.08f) else TerminalPalette.InnerBg
     val oiColor = if (row.oiDeltaText.startsWith("+")) TerminalPalette.Green else if (row.oiDeltaText.startsWith("-") && row.oiDeltaText != "--") TerminalPalette.Coral else TerminalPalette.Muted
     val flColor = if (row.flowDeltaText.startsWith("+")) TerminalPalette.Green else if (row.flowDeltaText.startsWith("-") && row.flowDeltaText != "--") TerminalPalette.Coral else TerminalPalette.Muted
@@ -397,6 +429,7 @@ private fun TenColRow(row: FormattedOutcomeRow) {
         modifier = Modifier
             .fillMaxWidth()
             .background(bg)
+            .let { mod -> if (onClick != null) mod.clickable(onClick = onClick) else mod }
             .drawBehind {
                 if (row.isTriggerRow) {
                     drawRect(color = TerminalPalette.Cyan, size = Size(width = 3.dp.toPx(), height = size.height))

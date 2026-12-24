@@ -444,7 +444,15 @@ fun RuleStudioSheet(
                             RuleStudioTab.EVENTS -> EventsTab(
                                 events = ruleEvents,
                                 onCopyCsv = onCopyOutcomesCsv,
-                                onShareCsv = onShareOutcomesCsv
+                                onShareCsv = onShareOutcomesCsv,
+                                onCreateRuleDraft = { seeded ->
+                                    draft = seeded
+                                    editingExistingId = null
+                                    dirty = true
+                                    createMode = CreateSubMode.VISUAL
+                                    activeTab = RuleStudioTab.RULES
+                                    showCreator = true
+                                }
                             )
 
                             RuleStudioTab.OUTCOMES -> OutcomesTab(
@@ -453,7 +461,15 @@ fun RuleStudioSheet(
                                 onCopyCsv = onCopyOutcomesCsv,
                                 onShareCsv = onShareOutcomesCsv,
                                 onSaveTrajectories = onSaveTrajectories,
-                                onClearResolved = onClearResolvedOutcomes
+                                onClearResolved = onClearResolvedOutcomes,
+                                onCreateRuleDraft = { seeded ->
+                                    draft = seeded
+                                    editingExistingId = null
+                                    dirty = true
+                                    createMode = CreateSubMode.VISUAL
+                                    activeTab = RuleStudioTab.RULES
+                                    showCreator = true
+                                }
                             )
 
                             RuleStudioTab.ML_HARVEST -> HarvestTab(
