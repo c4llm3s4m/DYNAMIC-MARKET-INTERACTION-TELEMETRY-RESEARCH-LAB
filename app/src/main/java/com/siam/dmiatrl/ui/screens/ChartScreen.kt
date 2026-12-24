@@ -66,11 +66,17 @@ import com.siam.dmiatrl.chart.selection.ChartToolMode
 import com.siam.dmiatrl.data.model.ConnectionState
 import com.siam.dmiatrl.data.model.DataFreshness
 import com.siam.dmiatrl.data.model.Timeframe
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.material.icons.automirrored.filled.Rule
 import com.siam.dmiatrl.ui.components.ObservationInspector
 import com.siam.dmiatrl.ui.components.RavvSettingsSheet
 import com.siam.dmiatrl.ui.components.RawIntensitySettingsSheet
 import com.siam.dmiatrl.ui.components.SymbolSearchSheet
 import com.siam.dmiatrl.ui.components.TsiSettingsSheet
+import com.siam.dmiatrl.ui.rules.RuleStudioSheet
 import com.siam.dmiatrl.ui.theme.BearRed
 import com.siam.dmiatrl.ui.theme.BullGreen
 import com.siam.dmiatrl.ui.theme.TabularNumStyle
@@ -93,6 +99,33 @@ fun ChartScreen(viewModel: ChartViewModel) {
     val tsiLiveBar by viewModel.tsiLiveBar.collectAsStateWithLifecycle()
     val ritSeries by viewModel.ritSeries.collectAsStateWithLifecycle()
     val ritLiveBar by viewModel.ritLiveBar.collectAsStateWithLifecycle()
+
+    val telemetryAlignment by viewModel.telemetryAlignment.collectAsStateWithLifecycle()
+    val telemetryHistory by viewModel.telemetryHistory.collectAsStateWithLifecycle()
+    val totalTelemetryCount by viewModel.totalTelemetryCount.collectAsStateWithLifecycle()
+    val filterBySymTf by viewModel.filterHistoryBySymbolTf.collectAsStateWithLifecycle()
+    val filterByRange by viewModel.filterHistoryByChartRange.collectAsStateWithLifecycle()
+    val importProgress by viewModel.importProgress.collectAsStateWithLifecycle()
+    val lastImportSummary by viewModel.lastImportSummary.collectAsStateWithLifecycle()
+    val savedRules by viewModel.savedRules.collectAsStateWithLifecycle()
+    val ruleStudioDraft by viewModel.ruleStudioDraft.collectAsStateWithLifecycle()
+    val isEditingExistingRule by viewModel.isEditingExistingRule.collectAsStateWithLifecycle()
+    val ruleFeedback by viewModel.ruleFeedback.collectAsStateWithLifecycle()
+
+    val context = LocalContext.current
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                ?: uri.lastPathSegment?.substringAfterLast('/')
+                ?: "telemetry_import.csv"
+            context.contentResolver.openInputStream(uri)?.let { stream ->
+                viewModel.importTelemetryStream(stream, name)
+            }
+        }
+    }
 
     val scrollController = remember { ChartScrollController() }
     var showSymbolSheet by remember { mutableStateOf(false) }
@@ -132,6 +165,7 @@ fun ChartScreen(viewModel: ChartViewModel) {
             nowMs = nowMs,
             isDarkTheme = chrome.isDarkTheme,
             onOpenSymbolPicker = { showSymbolSheet = true },
+            onOpenRuleStudio = { viewModel.openRuleStudioBlank() },
             onToggleTheme = { viewModel.toggleTheme() },
             onRefresh = { viewModel.refresh() }
         )
@@ -326,7 +360,35 @@ fun ChartScreen(viewModel: ChartViewModel) {
             pricePrecision = precision,
             expanded = chrome.isInspectorExpanded,
             onToggleExpanded = { viewModel.setInspectorExpanded(!chrome.isInspectorExpanded) },
-            onClear = { viewModel.clearSelection() }
+            onClear = { viewModel.clearSelection() },
+            telemetryAvailability = telemetryAlignment?.availability,
+            onCreateRule = { viewModel.openRuleStudioForSelection() }
+        )
+    }
+
+    ruleStudioDraft?.let { draft ->
+        RuleStudioSheet(
+            initialDraft = draft,
+            isEditingExisting = isEditingExistingRule,
+            savedRules = savedRules,
+            activeSelection = chrome.selection,
+            alignment = telemetryAlignment,
+            history = telemetryHistory,
+            filterBySymbolTf = filterBySymTf,
+            filterByChartRange = filterByRange,
+            importProgress = importProgress,
+            lastImportSummary = lastImportSummary,
+            totalStoredCount = totalTelemetryCount,
+            feedbackMessage = ruleFeedback,
+            onToggleFilterSymbolTf = { viewModel.toggleHistoryFilterSymbolTf() },
+            onToggleFilterRange = { viewModel.toggleHistoryFilterRange() },
+            onTriggerImport = { importLauncher.launch(arrayOf("*/*")) },
+            onSave = { rule, isEdit -> viewModel.saveRule(rule, isEdit) },
+            onDuplicate = { id -> viewModel.duplicateRule(id) },
+            onDelete = { id -> viewModel.deleteRule(id) },
+            onOpenSavedRule = { r -> viewModel.openSavedRule(r) },
+            onClearFeedback = { viewModel.clearRuleFeedback() },
+            onDismiss = { viewModel.closeRuleStudio() }
         )
     }
 
@@ -379,6 +441,7 @@ private fun TopChartHeader(
     nowMs: Long,
     isDarkTheme: Boolean,
     onOpenSymbolPicker: () -> Unit,
+    onOpenRuleStudio: () -> Unit,
     onToggleTheme: () -> Unit,
     onRefresh: () -> Unit
 ) {
@@ -406,6 +469,14 @@ private fun TopChartHeader(
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     FreshnessPill(freshness = freshness, nowMs = nowMs)
+                    IconButton(onClick = onOpenRuleStudio, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Rule,
+                            contentDescription = "Open Rule Studio",
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     IconButton(onClick = onRefresh, modifier = Modifier.size(34.dp)) {
                         Icon(
                             imageVector = Icons.Default.Refresh,

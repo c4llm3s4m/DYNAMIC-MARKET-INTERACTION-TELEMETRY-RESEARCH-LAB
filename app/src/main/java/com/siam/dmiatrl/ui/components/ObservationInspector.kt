@@ -33,6 +33,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.siam.dmiatrl.chart.selection.ChartSelection
 import com.siam.dmiatrl.chart.selection.ObservationDataStatus
+import com.siam.dmiatrl.telemetry.TelemetryAvailability
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import com.siam.dmiatrl.ui.theme.BearRed
 import com.siam.dmiatrl.ui.theme.BullGreen
 import com.siam.dmiatrl.ui.theme.TabularNumStyle
@@ -50,7 +53,9 @@ fun ObservationInspector(
     expanded: Boolean,
     onToggleExpanded: () -> Unit,
     onClear: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    telemetryAvailability: TelemetryAvailability? = null,
+    onCreateRule: (() -> Unit)? = null
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -156,6 +161,36 @@ fun ObservationInspector(
                             is ChartSelection.CandleSelection -> CandleDetails(selection, pricePrecision)
                             is ChartSelection.PriceSelection -> PriceDetails(selection, pricePrecision)
                             is ChartSelection.RangeSelection -> RangeDetails(selection, pricePrecision)
+                        }
+
+                        if (onCreateRule != null) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                val av = telemetryAvailability ?: TelemetryAvailability.NO_DATA
+                                val avColor = when (av) {
+                                    TelemetryAvailability.AVAILABLE -> BullGreen
+                                    TelemetryAvailability.PARTIAL -> WarnAmber
+                                    TelemetryAvailability.STALE -> WarnAmber
+                                    TelemetryAvailability.NO_DATA -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                                Text(
+                                    text = "Telemetry: ${av.label}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = avColor
+                                )
+                                Button(
+                                    onClick = onCreateRule,
+                                    contentPadding = ButtonDefaults.ContentPadding
+                                ) {
+                                    Text("Create Rule", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
                         }
                     }
                 }

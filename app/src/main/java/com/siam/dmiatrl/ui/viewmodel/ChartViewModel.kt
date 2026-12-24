@@ -38,7 +38,22 @@ import com.siam.dmiatrl.indicator.tsi.TsiBarOutput
 import com.siam.dmiatrl.indicator.tsi.TsiIndicator
 import com.siam.dmiatrl.indicator.tsi.TsiSeriesResult
 import com.siam.dmiatrl.indicator.tsi.TsiSettings
+import com.siam.dmiatrl.rule.ResearchRule
+import com.siam.dmiatrl.rule.RuleAnchorProvenance
+import com.siam.dmiatrl.rule.SavedRuleRecord
+import com.siam.dmiatrl.rule.SqliteRuleStore
+import com.siam.dmiatrl.telemetry.IndicatorBarSnapshot
+import com.siam.dmiatrl.telemetry.IndicatorTelemetryResolver
+import com.siam.dmiatrl.telemetry.SqliteTelemetryStore
+import com.siam.dmiatrl.telemetry.TelemetryAlignmentResult
+import com.siam.dmiatrl.telemetry.TelemetryAvailability
+import com.siam.dmiatrl.telemetry.TelemetryImportProgress
+import com.siam.dmiatrl.telemetry.TelemetryImportService
+import com.siam.dmiatrl.telemetry.TelemetryImportSummary
+import com.siam.dmiatrl.telemetry.TelemetrySnapshot
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.Json
+import java.io.InputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -86,6 +101,10 @@ class ChartViewModel(
     private val prefs = AppPreferences(application)
     private val cache = SqliteCandleCache(application)
     private val oiCache = SqliteOiCache(application)
+    private val telemetryStore = SqliteTelemetryStore(application)
+    private val telemetryImporter = TelemetryImportService(telemetryStore)
+    private val ruleStore = SqliteRuleStore(application)
+    private val stateJson = Json { ignoreUnknownKeys = true }
     private val api = BinanceFuturesApi()
 
     private val initialRavvSettings = prefs.getRavvSettings()
@@ -136,6 +155,40 @@ class ChartViewModel(
     private val _ritLiveBar = MutableStateFlow<RawIntensityBarOutput?>(null)
     val ritLiveBar: StateFlow<RawIntensityBarOutput?> = _ritLiveBar.asStateFlow()
 
+    // Part 2: Telemetry & Rule Studio state
+    private val _telemetryAlignment = MutableStateFlow<TelemetryAlignmentResult?>(null)
+    val telemetryAlignment: StateFlow<TelemetryAlignmentResult?> = _telemetryAlignment.asStateFlow()
+
+    private val _telemetryHistory = MutableStateFlow<List<TelemetrySnapshot>>(emptyList())
+    val telemetryHistory: StateFlow<List<TelemetrySnapshot>> = _telemetryHistory.asStateFlow()
+
+    private val _totalTelemetryCount = MutableStateFlow(0)
+    val totalTelemetryCount: StateFlow<Int> = _totalTelemetryCount.asStateFlow()
+
+    private val _filterHistoryBySymbolTf = MutableStateFlow(true)
+    val filterHistoryBySymbolTf: StateFlow<Boolean> = _filterHistoryBySymbolTf.asStateFlow()
+
+    private val _filterHistoryByChartRange = MutableStateFlow(false)
+    val filterHistoryByChartRange: StateFlow<Boolean> = _filterHistoryByChartRange.asStateFlow()
+
+    private val _importProgress = MutableStateFlow(TelemetryImportProgress())
+    val importProgress: StateFlow<TelemetryImportProgress> = _importProgress.asStateFlow()
+
+    private val _lastImportSummary = MutableStateFlow<TelemetryImportSummary?>(null)
+    val lastImportSummary: StateFlow<TelemetryImportSummary?> = _lastImportSummary.asStateFlow()
+
+    private val _savedRules = MutableStateFlow<List<SavedRuleRecord>>(emptyList())
+    val savedRules: StateFlow<List<SavedRuleRecord>> = _savedRules.asStateFlow()
+
+    private val _ruleStudioDraft = MutableStateFlow<ResearchRule?>(null)
+    val ruleStudioDraft: StateFlow<ResearchRule?> = _ruleStudioDraft.asStateFlow()
+
+    private val _isEditingExistingRule = MutableStateFlow(false)
+    val isEditingExistingRule: StateFlow<Boolean> = _isEditingExistingRule.asStateFlow()
+
+    private val _ruleFeedback = MutableStateFlow<String?>(null)
+    val ruleFeedback: StateFlow<String?> = _ruleFeedback.asStateFlow()
+
     private var oiFetchJob: Job? = null
     private var lastOiKey: String = ""
 
@@ -149,6 +202,8 @@ class ChartViewModel(
             toolMode = savedStateHandle.get<String>(KEY_TOOL_MODE)
                 ?.let { runCatching { ChartToolMode.valueOf(it) }.getOrNull() }
                 ?: ChartToolMode.BROWSE,
+            selection = savedStateHandle.get<String>(KEY_SELECTION_JSON)
+                ?.let { runCatching { stateJson.decodeFromString<ChartSelection>(it) }.getOrNull() },
             ravvSettings = initialRavvSettings,
             tsiSettings = initialTsiSettings,
             ritSettings = initialRitSettings
@@ -161,6 +216,9 @@ class ChartViewModel(
         updateActiveMetadata(initial.selectedSymbol, availableSymbols.value)
         repository.selectMarket(initial.selectedSymbol, initial.selectedTimeframe)
         syncOiHistory(initial.selectedSymbol, initial.selectedTimeframe, force = true)
+        refreshSavedRules()
+        refreshTelemetryCountAndHistory()
+        initial.selection?.let { refreshTelemetryAlignment(it) }
 
         viewModelScope.launch {
             availableSymbols.collect { list ->
@@ -667,6 +725,15 @@ class ChartViewModel(
         updateRitSettings(RawIntensitySettings(enabled = cur.enabled, collapsed = cur.collapsed))
     }
 
+    fun findRavvBarAt(openTimeMs: Long): RavvBarOutput? {
+        val live = _ravvLiveBar.value
+        if (live != null && live.openTimeMs == openTimeMs) return live
+        val list = _ravvSeries.value?.bars ?: return null
+        return list.binarySearchBy(openTimeMs) { it.openTimeMs }
+            .takeIf { it >= 0 }
+            ?.let { list[it] }
+    }
+
     fun findRitBarAt(openTimeMs: Long): RawIntensityBarOutput? {
         val live = _ritLiveBar.value
         if (live != null && live.openTimeMs == openTimeMs) return live
@@ -687,12 +754,14 @@ class ChartViewModel(
         val clean = symbol.trim().uppercase()
         if (clean.isEmpty() || clean == _chromeState.value.selectedSymbol) return
         savedStateHandle[KEY_SYMBOL] = clean
+        savedStateHandle[KEY_SELECTION_JSON] = null
         prefs.setSelectedSymbol(clean)
         updateActiveMetadata(clean, availableSymbols.value)
         _crosshair.value = null
         _ravvLiveBar.value = null
         _tsiLiveBar.value = null
         _ritLiveBar.value = null
+        _telemetryAlignment.value = null
         _chromeState.update {
             it.copy(
                 selectedSymbol = clean,
@@ -704,16 +773,19 @@ class ChartViewModel(
         }
         repository.selectMarket(clean, _chromeState.value.selectedTimeframe)
         syncOiHistory(clean, _chromeState.value.selectedTimeframe, force = true)
+        refreshTelemetryHistory()
     }
 
     fun selectTimeframe(timeframe: Timeframe) {
         if (timeframe == _chromeState.value.selectedTimeframe) return
         savedStateHandle[KEY_TIMEFRAME] = timeframe.apiValue
+        savedStateHandle[KEY_SELECTION_JSON] = null
         prefs.setSelectedTimeframe(timeframe)
         _crosshair.value = null
         _ravvLiveBar.value = null
         _tsiLiveBar.value = null
         _ritLiveBar.value = null
+        _telemetryAlignment.value = null
         _chromeState.update {
             it.copy(
                 selectedTimeframe = timeframe,
@@ -725,6 +797,7 @@ class ChartViewModel(
         }
         repository.selectMarket(_chromeState.value.selectedSymbol, timeframe)
         syncOiHistory(_chromeState.value.selectedSymbol, timeframe, force = true)
+        refreshTelemetryHistory()
     }
 
     fun toggleTheme() {
@@ -758,6 +831,8 @@ class ChartViewModel(
         val window = windowState.value
         when (val result = ChartSelectionValidator.buildCandleSelection(window, openTimeMs)) {
             is ChartSelectionValidator.ValidationResult.Valid -> {
+                persistSelection(result.selection)
+                refreshTelemetryAlignment(result.selection)
                 _chromeState.update {
                     it.copy(
                         selection = result.selection,
@@ -784,6 +859,8 @@ class ChartViewModel(
             )
         ) {
             is ChartSelectionValidator.ValidationResult.Valid -> {
+                persistSelection(result.selection)
+                refreshTelemetryAlignment(result.selection)
                 _chromeState.update {
                     it.copy(
                         selection = result.selection,
@@ -825,6 +902,8 @@ class ChartViewModel(
             )
         ) {
             is ChartSelectionValidator.ValidationResult.Valid -> {
+                persistSelection(result.selection)
+                refreshTelemetryAlignment(result.selection)
                 _chromeState.update {
                     it.copy(
                         selection = result.selection,
@@ -850,6 +929,9 @@ class ChartViewModel(
     }
 
     fun clearSelection() {
+        persistSelection(null)
+        _telemetryAlignment.value = null
+        _filterHistoryByChartRange.value = false
         _chromeState.update {
             it.copy(
                 selection = null,
@@ -858,6 +940,214 @@ class ChartViewModel(
                 statusNotice = null
             )
         }
+    }
+
+    // ==================== PART 2: TELEMETRY & RULE STUDIO ====================
+
+    private fun persistSelection(selection: ChartSelection?) {
+        savedStateHandle[KEY_SELECTION_JSON] = selection?.let {
+            runCatching { stateJson.encodeToString(it) }.getOrNull()
+        }
+    }
+
+    fun indicatorValuesAt(openTimeMs: Long): IndicatorBarSnapshot = IndicatorTelemetryResolver.resolveAt(
+        symbol = _chromeState.value.selectedSymbol,
+        timeframe = _chromeState.value.selectedTimeframe,
+        openTimeMs = openTimeMs,
+        ravvBar = findRavvBarAt(openTimeMs),
+        tsiBar = findTsiBarAt(openTimeMs),
+        ritBar = findRitBarAt(openTimeMs)
+    )
+
+    private fun refreshTelemetryAlignment(selection: ChartSelection?) {
+        if (selection == null) {
+            _telemetryAlignment.value = null
+            return
+        }
+        viewModelScope.launch {
+            val indBar = when (selection) {
+                is ChartSelection.CandleSelection -> indicatorValuesAt(selection.openTimeMs)
+                is ChartSelection.PriceSelection -> selection.referenceTimestampMs?.let { indicatorValuesAt(it) }
+                is ChartSelection.RangeSelection -> null
+            }
+            _telemetryAlignment.value = telemetryStore.resolveAlignment(selection, indBar)
+        }
+    }
+
+    fun refreshSavedRules() {
+        viewModelScope.launch {
+            _savedRules.value = ruleStore.listRules()
+        }
+    }
+
+    private fun refreshTelemetryCountAndHistory() {
+        viewModelScope.launch {
+            _totalTelemetryCount.value = telemetryStore.countAll()
+            refreshTelemetryHistoryInternal()
+            refreshTelemetryAlignment(_chromeState.value.selection)
+        }
+    }
+
+    fun refreshTelemetryHistory() {
+        viewModelScope.launch { refreshTelemetryHistoryInternal() }
+    }
+
+    private suspend fun refreshTelemetryHistoryInternal() {
+        val chrome = _chromeState.value
+        val sel = chrome.selection
+        val useSymTf = _filterHistoryBySymbolTf.value
+        val useRange = _filterHistoryByChartRange.value
+        val startMs = if (useRange) {
+            when (sel) {
+                is ChartSelection.RangeSelection -> sel.startTimestampMs
+                is ChartSelection.CandleSelection -> sel.openTimeMs
+                else -> null
+            }
+        } else null
+        val endMs = if (useRange) {
+            when (sel) {
+                is ChartSelection.RangeSelection -> sel.endTimestampMs
+                is ChartSelection.CandleSelection -> sel.openTimeMs
+                else -> null
+            }
+        } else null
+        _telemetryHistory.value = telemetryStore.listHistory(
+            symbol = if (useSymTf) chrome.selectedSymbol else null,
+            timeframe = if (useSymTf) chrome.selectedTimeframe else null,
+            startOpenMs = startMs,
+            endOpenMs = endMs,
+            limit = 300
+        )
+    }
+
+    fun toggleHistoryFilterSymbolTf() {
+        _filterHistoryBySymbolTf.value = !_filterHistoryBySymbolTf.value
+        refreshTelemetryHistory()
+    }
+
+    fun toggleHistoryFilterRange() {
+        _filterHistoryByChartRange.value = !_filterHistoryByChartRange.value
+        refreshTelemetryHistory()
+    }
+
+    fun importTelemetryStream(stream: InputStream, sourceName: String) {
+        viewModelScope.launch {
+            _ruleFeedback.value = null
+            try {
+                stream.use { input ->
+                    val summary = telemetryImporter.importStream(
+                        inputStream = input,
+                        sourceName = sourceName,
+                        onProgress = { _importProgress.value = it }
+                    )
+                    _lastImportSummary.value = summary
+                    _ruleFeedback.value = summary.headline
+                }
+                refreshTelemetryCountAndHistory()
+            } catch (e: Exception) {
+                _importProgress.value = TelemetryImportProgress(isImporting = false)
+                _ruleFeedback.value = "Import failed: ${e.message ?: "Unreadable file"}"
+            }
+        }
+    }
+
+    fun openRuleStudioForSelection() {
+        val sel = _chromeState.value.selection
+        if (sel != null) refreshTelemetryAlignment(sel)
+        val al = _telemetryAlignment.value
+        val prov = sel?.let {
+            RuleAnchorProvenance.fromSelection(
+                selection = it,
+                observationIds = al?.snapshots?.map { s -> s.observationId }.orEmpty(),
+                availability = al?.availability ?: TelemetryAvailability.NO_DATA,
+                sourceSummary = al?.snapshots?.firstOrNull()?.sourceName.orEmpty()
+            )
+        }
+        _isEditingExistingRule.value = false
+        _ruleFeedback.value = null
+        _ruleStudioDraft.value = ResearchRule(
+            name = sel?.let { "${it.symbol} ${it.timeframe.label} Rule" } ?: "Untitled Rule",
+            symbolScope = sel?.symbol ?: _chromeState.value.selectedSymbol,
+            timeframeScope = sel?.timeframe ?: _chromeState.value.selectedTimeframe,
+            provenance = prov
+        )
+        refreshTelemetryCountAndHistory()
+        refreshSavedRules()
+    }
+
+    fun openRuleStudioBlank() {
+        _isEditingExistingRule.value = false
+        _ruleFeedback.value = null
+        _ruleStudioDraft.value = ResearchRule(
+            name = "${_chromeState.value.selectedSymbol} ${_chromeState.value.selectedTimeframe.label} Rule",
+            symbolScope = _chromeState.value.selectedSymbol,
+            timeframeScope = _chromeState.value.selectedTimeframe
+        )
+        refreshTelemetryCountAndHistory()
+        refreshSavedRules()
+    }
+
+    fun openSavedRule(rule: ResearchRule) {
+        _isEditingExistingRule.value = true
+        _ruleFeedback.value = null
+        _ruleStudioDraft.value = rule
+    }
+
+    fun closeRuleStudio() {
+        _ruleStudioDraft.value = null
+        _ruleFeedback.value = null
+    }
+
+    fun saveRule(rule: ResearchRule, allowUpdateExisting: Boolean) {
+        viewModelScope.launch {
+            when (val res = ruleStore.saveRule(rule, allowUpdateExisting)) {
+                is SqliteRuleStore.SaveResult.Saved -> {
+                    _isEditingExistingRule.value = true
+                    _ruleStudioDraft.value = res.rule
+                    _ruleFeedback.value = "Saved '${res.rule.name}' (rev ${res.rule.revision})."
+                    refreshSavedRules()
+                }
+                is SqliteRuleStore.SaveResult.Rejected -> {
+                    _ruleFeedback.value = "Save rejected: ${res.message}"
+                }
+            }
+        }
+    }
+
+    fun duplicateRule(id: String) {
+        viewModelScope.launch {
+            when (val res = ruleStore.duplicateRule(id)) {
+                is SqliteRuleStore.SaveResult.Saved -> {
+                    _isEditingExistingRule.value = true
+                    _ruleStudioDraft.value = res.rule
+                    _ruleFeedback.value = "Duplicated as '${res.rule.name}' (rev 1)."
+                    refreshSavedRules()
+                }
+                is SqliteRuleStore.SaveResult.Rejected -> {
+                    _ruleFeedback.value = "Duplicate failed: ${res.message}"
+                }
+            }
+        }
+    }
+
+    fun deleteRule(id: String) {
+        viewModelScope.launch {
+            val ok = ruleStore.deleteRule(id)
+            _ruleFeedback.value = if (ok) "Rule deleted." else "Rule not found."
+            if (_ruleStudioDraft.value?.id == id) {
+                _ruleStudioDraft.value = ResearchRule(
+                    name = "${_chromeState.value.selectedSymbol} ${_chromeState.value.selectedTimeframe.label} Rule",
+                    symbolScope = _chromeState.value.selectedSymbol,
+                    timeframeScope = _chromeState.value.selectedTimeframe
+                )
+                _isEditingExistingRule.value = false
+            }
+            refreshSavedRules()
+        }
+    }
+
+    fun clearRuleFeedback() {
+        _ruleFeedback.value = null
     }
 
     fun setInspectorExpanded(expanded: Boolean) {
@@ -903,6 +1193,8 @@ class ChartViewModel(
         repository.close()
         cache.close()
         oiCache.close()
+        telemetryStore.close()
+        ruleStore.close()
         super.onCleared()
     }
 
@@ -911,5 +1203,6 @@ class ChartViewModel(
         private const val KEY_TIMEFRAME = "dmiatrl_timeframe"
         private const val KEY_DARK_THEME = "dmiatrl_dark_theme"
         private const val KEY_TOOL_MODE = "dmiatrl_tool_mode"
+        private const val KEY_SELECTION_JSON = "dmiatrl_selection_json"
     }
 }
