@@ -1,0 +1,10 @@
+TradingView Lightweight Charts (TM) v5.0.8
+Copyright (c) 2025 TradingView, Inc.
+https://www.tradingview.com/lightweight-charts/
+
+Licensed under the Apache License, Version 2.0.
+A copy of the license is included in assets/chart/LICENSE.
+
+DMIATRL bundles the unmodified standalone production build locally for
+offline-capable rendering and retains TradingView's attribution logo
+in the chart viewport as required by the license terms.

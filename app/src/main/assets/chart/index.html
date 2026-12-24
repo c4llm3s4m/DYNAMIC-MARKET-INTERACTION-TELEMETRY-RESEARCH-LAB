@@ -1,0 +1,669 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>DMIATRL Chart</title>
+<script src="lightweight-charts.standalone.production.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #0D1117;
+    font-family: -apple-system, Roboto, sans-serif;
+    touch-action: none;
+  }
+  #root {
+    position: relative;
+    width: 100%;
+    height: 100%;
+  }
+  #chart {
+    position: absolute;
+    inset: 0;
+  }
+  #overlay {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    overflow: hidden;
+    z-index: 4;
+  }
+  #rangeBox {
+    position: absolute;
+    display: none;
+    border-left: 1.5px solid #38BDF8;
+    border-right: 1.5px solid #38BDF8;
+    border-top: 1px dashed rgba(56, 189, 248, 0.55);
+    border-bottom: 1px dashed rgba(56, 189, 248, 0.55);
+    background: rgba(56, 189, 248, 0.14);
+  }
+  #rangePendingLine {
+    position: absolute;
+    display: none;
+    top: 0;
+    bottom: 26px;
+    width: 1.5px;
+    border-left: 1.5px dashed #F59E0B;
+  }
+  #rangePendingBadge {
+    position: absolute;
+    top: 6px;
+    left: 4px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    font-size: 10px;
+    font-weight: 600;
+    background: rgba(245, 158, 11, 0.92);
+    color: #0B0F14;
+    white-space: nowrap;
+  }
+</style>
+</head>
+<body>
+<div id="root">
+  <div id="chart"></div>
+  <div id="overlay">
+    <div id="rangeBox"></div>
+    <div id="rangePendingLine"><div id="rangePendingBadge">Range Start</div></div>
+  </div>
+</div>
+<script>
+(function () {
+  const LWC = window.LightweightCharts;
+  const chartEl = document.getElementById('chart');
+  const rangeBox = document.getElementById('rangeBox');
+  const rangePendingLine = document.getElementById('rangePendingLine');
+
+  let currentDark = true;
+  let currentMode = 'BROWSE'; // BROWSE | CANDLE | PRICE | RANGE
+  let currentPrecision = 2;
+  let currentMinMove = 0.01;
+  let currentSeriesKey = '';
+  let lastOldestRequested = null;
+  let candleCount = 0;
+  let lastCandleTimeSec = null;
+  let lastBarMap = new Map(); // timeSec -> bar object
+
+  let priceLineHandle = null;
+  let candleMarkerApi = null;
+  let pendingRangeAnchor = null; // { timeSec, price }
+  let activeRange = null; // { startSec, endSec, startPrice, endPrice }
+  let selectedCandleSec = null;
+  let gapTimes = [];
+  let scrolledAway = false;
+  let rafOverlayId = 0;
+  let rafCrosshairId = 0;
+  let pendingCrosshair = null;
+  let isDisposed = false;
+
+  const THEMES = {
+    dark: {
+      bg: '#0D1117',
+      text: '#9BA6B2',
+      grid: 'rgba(148, 163, 184, 0.09)',
+      border: '#212A36',
+      crosshair: '#64748B',
+      crosshairBg: '#1E293B',
+      up: '#16C784',
+      down: '#EA3943',
+      volUp: 'rgba(22, 199, 132, 0.42)',
+      volDown: 'rgba(234, 57, 67, 0.42)',
+      priceLine: '#38BDF8',
+      rangeBg: 'rgba(56, 189, 248, 0.14)',
+      rangeBorder: '#38BDF8'
+    },
+    light: {
+      bg: '#FFFFFF',
+      text: '#475569',
+      grid: 'rgba(15, 23, 42, 0.08)',
+      border: '#CBD5E1',
+      crosshair: '#64748B',
+      crosshairBg: '#334155',
+      up: '#089981',
+      down: '#E11D48',
+      volUp: 'rgba(8, 153, 129, 0.36)',
+      volDown: 'rgba(225, 29, 72, 0.36)',
+      priceLine: '#0284C7',
+      rangeBg: 'rgba(2, 132, 199, 0.12)',
+      rangeBorder: '#0284C7'
+    }
+  };
+
+  function theme() {
+    return currentDark ? THEMES.dark : THEMES.light;
+  }
+
+  function buildChartOptions(isDark) {
+    const t = isDark ? THEMES.dark : THEMES.light;
+    return {
+      layout: {
+        background: { type: LWC.ColorType.Solid, color: t.bg },
+        textColor: t.text,
+        fontSize: 11,
+        attributionLogo: true,
+        panes: {
+          separatorColor: t.border,
+          separatorHoverColor: t.priceLine,
+          enableResize: true
+        }
+      },
+      grid: {
+        vertLines: { color: t.grid },
+        horzLines: { color: t.grid }
+      },
+      crosshair: {
+        mode: LWC.CrosshairMode.Normal,
+        vertLine: {
+          color: t.crosshair,
+          width: 1,
+          style: LWC.LineStyle.Dashed,
+          labelBackgroundColor: t.crosshairBg
+        },
+        horzLine: {
+          color: t.crosshair,
+          width: 1,
+          style: LWC.LineStyle.Dashed,
+          labelBackgroundColor: t.crosshairBg
+        }
+      },
+      rightPriceScale: {
+        borderColor: t.border,
+        scaleMargins: { top: 0.08, bottom: 0.08 }
+      },
+      timeScale: {
+        borderColor: t.border,
+        timeVisible: true,
+        secondsVisible: false,
+        rightOffset: 6,
+        barSpacing: 8,
+        minBarSpacing: 1.5
+      },
+      handleScroll: {
+        mouseWheel: true,
+        pressedMouseMove: true,
+        horzTouchDrag: true,
+        vertTouchDrag: true
+      },
+      handleScale: {
+        axisPressedMouseMove: true,
+        mouseWheel: true,
+        pinch: true
+      }
+    };
+  }
+
+  const chart = LWC.createChart(chartEl, buildChartOptions(true));
+  let usesMultiPane = false;
+
+  const candleSeries = chart.addSeries(LWC.CandlestickSeries, {
+    upColor: THEMES.dark.up,
+    downColor: THEMES.dark.down,
+    borderUpColor: THEMES.dark.up,
+    borderDownColor: THEMES.dark.down,
+    wickUpColor: THEMES.dark.up,
+    wickDownColor: THEMES.dark.down,
+    priceFormat: { type: 'price', precision: currentPrecision, minMove: currentMinMove }
+  }, 0);
+
+  let volumeSeries;
+  try {
+    volumeSeries = chart.addSeries(LWC.HistogramSeries, {
+      priceFormat: { type: 'volume' },
+      lastValueVisible: false,
+      priceLineVisible: false
+    }, 1);
+    usesMultiPane = true;
+    const panes = chart.panes ? chart.panes() : [];
+    if (panes.length >= 2) {
+      if (panes[0].setStretchFactor) panes[0].setStretchFactor(3.8);
+      if (panes[1].setStretchFactor) panes[1].setStretchFactor(1.0);
+    }
+    chart.priceScale('right', 1).applyOptions({
+      scaleMargins: { top: 0.14, bottom: 0.02 }
+    });
+  } catch (e) {
+    usesMultiPane = false;
+    volumeSeries = chart.addSeries(LWC.HistogramSeries, {
+      priceFormat: { type: 'volume' },
+      priceScaleId: 'volume',
+      lastValueVisible: false,
+      priceLineVisible: false
+    });
+    chart.priceScale('volume').applyOptions({
+      scaleMargins: { top: 0.80, bottom: 0.0 }
+    });
+  }
+
+  if (LWC.createSeriesMarkers) {
+    candleMarkerApi = LWC.createSeriesMarkers(candleSeries, []);
+  }
+
+  function postBridge(fnName, ...args) {
+    try {
+      if (window.AndroidBridge && typeof window.AndroidBridge[fnName] === 'function') {
+        window.AndroidBridge[fnName](...args);
+      }
+    } catch (err) {
+      // Ignore bridge teardown errors
+    }
+  }
+
+  function volumeColor(bar) {
+    const t = theme();
+    return bar.close >= bar.open ? t.volUp : t.volDown;
+  }
+
+  function scheduleOverlaySync() {
+    if (rafOverlayId || isDisposed) return;
+    rafOverlayId = requestAnimationFrame(() => {
+      rafOverlayId = 0;
+      syncOverlays();
+    });
+  }
+
+  function syncOverlays() {
+    const ts = chart.timeScale();
+    const chartHeight = chartEl.clientHeight;
+    let mainPaneHeight = chartHeight - 28;
+    try {
+      if (usesMultiPane && chart.panes && chart.panes().length >= 1) {
+        const h = chart.panes()[0].getHeight();
+        if (h && h > 40) mainPaneHeight = h;
+      }
+    } catch (_) {}
+
+    if (pendingRangeAnchor) {
+      const x = ts.timeToCoordinate(pendingRangeAnchor.timeSec);
+      if (x !== null && x >= -20 && x <= chartEl.clientWidth + 20) {
+        rangePendingLine.style.display = 'block';
+        rangePendingLine.style.left = Math.round(x) + 'px';
+        rangePendingLine.style.height = Math.round(mainPaneHeight) + 'px';
+      } else {
+        rangePendingLine.style.display = 'none';
+      }
+    } else {
+      rangePendingLine.style.display = 'none';
+    }
+
+    if (activeRange) {
+      const x1 = ts.timeToCoordinate(activeRange.startSec);
+      const x2 = ts.timeToCoordinate(activeRange.endSec);
+      const y1 = activeRange.startPrice ? candleSeries.priceToCoordinate(activeRange.startPrice) : null;
+      const y2 = activeRange.endPrice ? candleSeries.priceToCoordinate(activeRange.endPrice) : null;
+      if (x1 !== null || x2 !== null) {
+        const left = x1 !== null ? x1 : 0;
+        const right = x2 !== null ? x2 : chartEl.clientWidth;
+        const boxLeft = Math.min(left, right);
+        const boxWidth = Math.max(Math.abs(right - left), 4);
+        let top = 0;
+        let height = mainPaneHeight;
+        if (y1 !== null && y2 !== null) {
+          const minY = Math.min(y1, y2);
+          const maxY = Math.max(y1, y2);
+          const rawH = maxY - minY;
+          if (rawH >= 14) {
+            top = Math.max(0, minY);
+            height = Math.min(mainPaneHeight - top, rawH);
+          }
+        }
+        const t = theme();
+        rangeBox.style.display = 'block';
+        rangeBox.style.left = Math.round(boxLeft) + 'px';
+        rangeBox.style.width = Math.round(boxWidth) + 'px';
+        rangeBox.style.top = Math.round(top) + 'px';
+        rangeBox.style.height = Math.max(Math.round(height), 12) + 'px';
+        rangeBox.style.background = t.rangeBg;
+        rangeBox.style.borderLeftColor = t.rangeBorder;
+        rangeBox.style.borderRightColor = t.rangeBorder;
+      } else {
+        rangeBox.style.display = 'none';
+      }
+    } else {
+      rangeBox.style.display = 'none';
+    }
+  }
+
+  function refreshMarkers() {
+    if (!candleMarkerApi) return;
+    const markers = [];
+    if (selectedCandleSec !== null) {
+      markers.push({
+        time: selectedCandleSec,
+        position: 'aboveBar',
+        color: '#38BDF8',
+        shape: 'arrowDown',
+        text: 'SEL'
+      });
+    }
+    if (pendingRangeAnchor) {
+      markers.push({
+        time: pendingRangeAnchor.timeSec,
+        position: 'belowBar',
+        color: '#F59E0B',
+        shape: 'circle',
+        text: 'R1'
+      });
+    }
+    for (let i = 0; i < gapTimes.length; i++) {
+      markers.push({
+        time: gapTimes[i],
+        position: 'aboveBar',
+        color: '#F59E0B',
+        shape: 'square',
+        text: 'GAP'
+      });
+    }
+    markers.sort((a, b) => a.time - b.time);
+    try {
+      candleMarkerApi.setMarkers(markers);
+    } catch (_) {}
+  }
+
+  function snapToTick(price) {
+    if (!isFinite(price) || price <= 0) return price;
+    if (currentMinMove > 0) {
+      const snapped = Math.round(price / currentMinMove) * currentMinMove;
+      return Number(snapped.toFixed(currentPrecision));
+    }
+    return price;
+  }
+
+  function checkScrolledAwayAndPagination(logicalRange) {
+    if (!logicalRange || candleCount === 0) return;
+    const barsFromRight = (candleCount - 1) - logicalRange.to;
+    const nowAway = barsFromRight > 3;
+    if (nowAway !== scrolledAway) {
+      scrolledAway = nowAway;
+      postBridge('onScrolledAwayChanged', scrolledAway);
+    }
+    if (logicalRange.from < 25) {
+      const firstKey = lastBarMap.size > 0 ? lastBarMap.keys().next().value : null;
+      if (firstKey !== null && firstKey !== lastOldestRequested) {
+        lastOldestRequested = firstKey;
+        postBridge('onRequestOlderHistory');
+      }
+    }
+  }
+
+  chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+    scheduleOverlaySync();
+    checkScrolledAwayAndPagination(range);
+  });
+
+  chart.subscribeCrosshairMove((param) => {
+    if (!param || !param.time || !param.seriesData) {
+      pendingCrosshair = null;
+    } else {
+      const cData = param.seriesData.get(candleSeries);
+      const vData = param.seriesData.get(volumeSeries);
+      if (cData && typeof cData.open === 'number') {
+        const meta = lastBarMap.get(Number(param.time));
+        pendingCrosshair = JSON.stringify({
+          timeSec: Number(param.time),
+          open: cData.open,
+          high: cData.high,
+          low: cData.low,
+          close: cData.close,
+          volume: vData && typeof vData.value === 'number' ? vData.value : (meta ? meta.volume : 0),
+          isClosed: meta ? Boolean(meta.isClosed) : (Number(param.time) !== lastCandleTimeSec)
+        });
+      } else {
+        pendingCrosshair = null;
+      }
+    }
+    if (!rafCrosshairId) {
+      rafCrosshairId = requestAnimationFrame(() => {
+        rafCrosshairId = 0;
+        postBridge('onCrosshair', pendingCrosshair || '');
+      });
+    }
+  });
+
+  chart.subscribeClick((param) => {
+    if (!param || !param.point) return;
+    if (currentMode === 'BROWSE') return;
+
+    const rawPrice = candleSeries.coordinateToPrice(param.point.y);
+    const snappedPrice = rawPrice !== null ? snapToTick(rawPrice) : NaN;
+    const rawTime = param.time !== undefined && param.time !== null
+      ? Number(param.time)
+      : chart.timeScale().coordinateToTime(param.point.x);
+    const timeSec = rawTime !== null && rawTime !== undefined ? Number(rawTime) : -1;
+
+    if (currentMode === 'CANDLE') {
+      if (timeSec > 0 && lastBarMap.has(timeSec)) {
+        postBridge('onCandleTap', timeSec);
+      } else {
+        postBridge('onSelectionRejected', 'Tap directly on a loaded candle');
+      }
+      return;
+    }
+
+    if (currentMode === 'PRICE') {
+      if (isFinite(snappedPrice) && snappedPrice > 0) {
+        postBridge('onPriceTap', snappedPrice, timeSec > 0 ? timeSec : -1);
+      } else {
+        postBridge('onSelectionRejected', 'Tap inside the price pane');
+      }
+      return;
+    }
+
+    if (currentMode === 'RANGE') {
+      if (timeSec <= 0 || !lastBarMap.has(timeSec)) {
+        postBridge('onSelectionRejected', 'Tap on a loaded candle to set range boundary');
+        return;
+      }
+      const bar = lastBarMap.get(timeSec);
+      const anchorPrice = isFinite(snappedPrice) && snappedPrice > 0 ? snappedPrice : bar.close;
+      if (!pendingRangeAnchor) {
+        pendingRangeAnchor = { timeSec: timeSec, price: anchorPrice };
+        refreshMarkers();
+        scheduleOverlaySync();
+        postBridge('onRangeAnchorSet', timeSec, anchorPrice);
+      } else {
+        const first = pendingRangeAnchor;
+        pendingRangeAnchor = null;
+        refreshMarkers();
+        scheduleOverlaySync();
+        postBridge('onRangeComplete', first.timeSec, timeSec, first.price, anchorPrice);
+      }
+    }
+  });
+
+  function applyThemeInternal(isDark) {
+    currentDark = isDark;
+    const t = theme();
+    document.body.style.background = t.bg;
+    chart.applyOptions(buildChartOptions(isDark));
+    candleSeries.applyOptions({
+      upColor: t.up,
+      downColor: t.down,
+      borderUpColor: t.up,
+      borderDownColor: t.down,
+      wickUpColor: t.up,
+      wickDownColor: t.down
+    });
+    if (priceLineHandle) {
+      priceLineHandle.applyOptions({ color: t.priceLine });
+    }
+    if (lastBarMap.size > 0) {
+      const vols = [];
+      lastBarMap.forEach((b) => vols.push({ time: b.time, value: b.volume, color: volumeColor(b) }));
+      volumeSeries.setData(vols);
+    }
+    scheduleOverlaySync();
+  }
+
+  function resizeToContainer() {
+    const w = chartEl.clientWidth;
+    const h = chartEl.clientHeight;
+    if (w > 0 && h > 0) {
+      chart.resize(w, h);
+      scheduleOverlaySync();
+    }
+  }
+
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(resizeToContainer).observe(chartEl);
+  }
+  window.addEventListener('resize', resizeToContainer);
+
+  window.dmiatrl = {
+    setTheme: function (isDark) {
+      applyThemeInternal(Boolean(isDark));
+    },
+
+    setToolMode: function (mode) {
+      currentMode = mode || 'BROWSE';
+      if (currentMode !== 'RANGE' && pendingRangeAnchor !== null) {
+        pendingRangeAnchor = null;
+        refreshMarkers();
+        scheduleOverlaySync();
+      }
+    },
+
+    setPriceFormat: function (precision, minMove) {
+      currentPrecision = Math.max(0, Math.min(8, Number(precision) || 2));
+      currentMinMove = Number(minMove) > 0 ? Number(minMove) : Math.pow(10, -currentPrecision);
+      candleSeries.applyOptions({
+        priceFormat: { type: 'price', precision: currentPrecision, minMove: currentMinMove }
+      });
+    },
+
+    setCandles: function (seriesKey, bars, gaps, preserveViewport) {
+      const isNewSeries = seriesKey !== currentSeriesKey;
+      const prevRange = (!isNewSeries && preserveViewport) ? chart.timeScale().getVisibleLogicalRange() : null;
+      const prevFirstTime = lastBarMap.size > 0 ? lastBarMap.keys().next().value : null;
+      const prevCount = candleCount;
+
+      currentSeriesKey = seriesKey;
+      lastBarMap = new Map();
+      const cData = new Array(bars.length);
+      const vData = new Array(bars.length);
+
+      for (let i = 0; i < bars.length; i++) {
+        const b = bars[i];
+        lastBarMap.set(b.time, b);
+        cData[i] = { time: b.time, open: b.open, high: b.high, low: b.low, close: b.close };
+        vData[i] = { time: b.time, value: b.volume, color: volumeColor(b) };
+      }
+
+      candleSeries.setData(cData);
+      volumeSeries.setData(vData);
+      candleCount = bars.length;
+      lastCandleTimeSec = bars.length > 0 ? bars[bars.length - 1].time : null;
+      gapTimes = Array.isArray(gaps) ? gaps : [];
+
+      if (isNewSeries) {
+        lastOldestRequested = null;
+        pendingRangeAnchor = null;
+        chart.timeScale().scrollToRealTime();
+      } else if (prevRange && bars.length > prevCount && prevFirstTime !== null && bars.length > 0) {
+        const oldestPrepended = bars[0].time < prevFirstTime;
+        if (oldestPrepended) {
+          let addedAtLeft = 0;
+          for (let i = 0; i < bars.length; i++) {
+            if (bars[i].time < prevFirstTime) addedAtLeft++;
+            else break;
+          }
+          if (addedAtLeft > 0) {
+            chart.timeScale().setVisibleLogicalRange({
+              from: prevRange.from + addedAtLeft,
+              to: prevRange.to + addedAtLeft
+            });
+          }
+        }
+      }
+
+      refreshMarkers();
+      scheduleOverlaySync();
+    },
+
+    updateCandle: function (bar) {
+      if (!bar || typeof bar.time !== 'number') return;
+      const isNew = !lastBarMap.has(bar.time);
+      lastBarMap.set(bar.time, bar);
+      candleSeries.update({
+        time: bar.time,
+        open: bar.open,
+        high: bar.high,
+        low: bar.low,
+        close: bar.close
+      });
+      volumeSeries.update({
+        time: bar.time,
+        value: bar.volume,
+        color: volumeColor(bar)
+      });
+      if (isNew) {
+        candleCount++;
+      }
+      if (lastCandleTimeSec === null || bar.time >= lastCandleTimeSec) {
+        lastCandleTimeSec = bar.time;
+      }
+      scheduleOverlaySync();
+    },
+
+    setSelection: function (selJson) {
+      if (priceLineHandle) {
+        try { candleSeries.removePriceLine(priceLineHandle); } catch (_) {}
+        priceLineHandle = null;
+      }
+      selectedCandleSec = null;
+      activeRange = null;
+
+      if (selJson) {
+        const sel = typeof selJson === 'string' ? JSON.parse(selJson) : selJson;
+        if (sel.type === 'CANDLE') {
+          selectedCandleSec = sel.timeSec;
+          pendingRangeAnchor = null;
+        } else if (sel.type === 'PRICE') {
+          pendingRangeAnchor = null;
+          priceLineHandle = candleSeries.createPriceLine({
+            price: sel.price,
+            color: theme().priceLine,
+            lineWidth: 2,
+            lineStyle: LWC.LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: 'SEL'
+          });
+        } else if (sel.type === 'RANGE') {
+          pendingRangeAnchor = null;
+          activeRange = {
+            startSec: sel.startSec,
+            endSec: sel.endSec,
+            startPrice: sel.startPrice || null,
+            endPrice: sel.endPrice || null
+          };
+        }
+      } else {
+        pendingRangeAnchor = null;
+      }
+
+      refreshMarkers();
+      scheduleOverlaySync();
+    },
+
+    scrollToLatest: function () {
+      chart.timeScale().scrollToRealTime();
+      scrolledAway = false;
+      postBridge('onScrolledAwayChanged', false);
+    },
+
+    dispose: function () {
+      isDisposed = true;
+      if (rafOverlayId) cancelAnimationFrame(rafOverlayId);
+      if (rafCrosshairId) cancelAnimationFrame(rafCrosshairId);
+      window.removeEventListener('resize', resizeToContainer);
+      chart.remove();
+    }
+  };
+
+  postBridge('onChartReady');
+})();
+</script>
+</body>
+</html>
