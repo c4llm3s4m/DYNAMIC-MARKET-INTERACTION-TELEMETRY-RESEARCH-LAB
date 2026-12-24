@@ -20,6 +20,21 @@ data class ParsedWsKline(
     val candle: Candle
 )
 
+data class PremiumIndexSample(
+    val symbol: String,
+    val markPrice: Double,
+    val indexPrice: Double,
+    val lastFundingRate: Double,
+    val nextFundingTimeMs: Long
+)
+
+data class RatioSample(
+    val timestampMs: Long,
+    val ratio: Double,
+    val longAccount: Double,
+    val shortAccount: Double
+)
+
 /**
  * Low-allocation parsers for Binance USD-M Futures REST and WebSocket payloads.
  * Hot-path WebSocket kline frames are decoded in a single pass with zero intermediate DOM trees.
@@ -58,6 +73,7 @@ object BinanceParsers {
         @kotlinx.serialization.SerialName("l") val low: String = "0",
         @kotlinx.serialization.SerialName("v") val volume: String = "0",
         @kotlinx.serialization.SerialName("q") val quoteVolume: String = "0",
+        @kotlinx.serialization.SerialName("V") val takerBuyBaseVolume: String = "0",
         @kotlinx.serialization.SerialName("n") val trades: Long = 0L,
         @kotlinx.serialization.SerialName("x") val isClosed: Boolean = false
     )
@@ -108,6 +124,7 @@ object BinanceParsers {
             val closeTime = arr[6].jsonPrimitive.content.toLongOrNull() ?: continue
             val quoteVol = arr[7].jsonPrimitive.content.toDoubleOrNull() ?: 0.0
             val trades = arr[8].jsonPrimitive.content.toLongOrNull() ?: 0L
+            val takerBuyBase = if (arr.size >= 10) arr[9].jsonPrimitive.content.toDoubleOrNull() ?: 0.0 else 0.0
             val isClosed = closeTime <= (referenceNowMs - CandleWindowMerger.CLOSE_SAFETY_BUFFER_MS)
             val candle = Candle(
                 openTimeMs = openTime,
@@ -119,7 +136,8 @@ object BinanceParsers {
                 volume = volume,
                 quoteVolume = quoteVol,
                 trades = trades,
-                isClosed = isClosed
+                isClosed = isClosed,
+                takerBuyBaseVolume = takerBuyBase.coerceIn(0.0, volume.coerceAtLeast(0.0))
             )
             if (candle.isValid()) {
                 result.add(candle)
@@ -145,6 +163,8 @@ object BinanceParsers {
         val k = dto.kline ?: return null
         val sym = (k.symbol.ifEmpty { dto.symbol }).uppercase()
         if (sym.isEmpty() || k.openTimeMs <= 0L) return null
+        val vol = k.volume.toDoubleOrNull() ?: return null
+        val takerBuy = (k.takerBuyBaseVolume.toDoubleOrNull() ?: 0.0).coerceIn(0.0, vol.coerceAtLeast(0.0))
         val candle = Candle(
             openTimeMs = k.openTimeMs,
             closeTimeMs = k.closeTimeMs,
@@ -152,10 +172,11 @@ object BinanceParsers {
             high = k.high.toDoubleOrNull() ?: return null,
             low = k.low.toDoubleOrNull() ?: return null,
             close = k.close.toDoubleOrNull() ?: return null,
-            volume = k.volume.toDoubleOrNull() ?: return null,
+            volume = vol,
             quoteVolume = k.quoteVolume.toDoubleOrNull() ?: 0.0,
             trades = k.trades,
-            isClosed = k.isClosed
+            isClosed = k.isClosed,
+            takerBuyBaseVolume = takerBuy
         )
         if (!candle.isValid()) return null
         return ParsedWsKline(
@@ -260,5 +281,38 @@ object BinanceParsers {
         if (!tickSize.isFinite() || tickSize <= 0.0) return fallback.coerceIn(0, 8)
         val p = (-log10(tickSize)).roundToInt()
         return if (abs(p) <= 8) p.coerceIn(0, 8) else fallback.coerceIn(0, 8)
+    }
+
+    fun parsePremiumIndex(body: String, fallbackSymbol: String): PremiumIndexSample? {
+        val obj = runCatching { json.parseToJsonElement(body) as? kotlinx.serialization.json.JsonObject }
+            .getOrNull() ?: return null
+        val mark = obj["markPrice"]?.jsonPrimitive?.content?.toDoubleOrNull() ?: return null
+        val index = obj["indexPrice"]?.jsonPrimitive?.content?.toDoubleOrNull() ?: 0.0
+        val fund = obj["lastFundingRate"]?.jsonPrimitive?.content?.toDoubleOrNull() ?: 0.0
+        val nextFund = obj["nextFundingTime"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
+        val sym = obj["symbol"]?.jsonPrimitive?.content?.uppercase() ?: fallbackSymbol.uppercase()
+        return PremiumIndexSample(sym, mark, index, fund, nextFund)
+    }
+
+    fun parseRatioSeries(body: String): List<RatioSample> {
+        val arr = runCatching { json.parseToJsonElement(body).jsonArray }.getOrNull() ?: return emptyList()
+        val out = ArrayList<RatioSample>(arr.size)
+        for (elem in arr) {
+            val obj = elem as? kotlinx.serialization.json.JsonObject ?: continue
+            val ts = obj["timestamp"]?.jsonPrimitive?.content?.toLongOrNull() ?: continue
+            val ratio = obj["longShortRatio"]?.jsonPrimitive?.content?.toDoubleOrNull() ?: 1.0
+            val longAcc = (obj["longAccount"]?.jsonPrimitive?.content
+                ?: obj["longPosition"]?.jsonPrimitive?.content)?.toDoubleOrNull() ?: 0.5
+            val shortAcc = (obj["shortAccount"]?.jsonPrimitive?.content
+                ?: obj["shortPosition"]?.jsonPrimitive?.content)?.toDoubleOrNull() ?: 0.5
+            out.add(RatioSample(ts, ratio, longAcc, shortAcc))
+        }
+        return out.sortedBy { it.timestampMs }
+    }
+
+    fun parseTakerBuySellRatio(body: String): Double? {
+        val arr = runCatching { json.parseToJsonElement(body).jsonArray }.getOrNull() ?: return null
+        val lastObj = arr.lastOrNull() as? kotlinx.serialization.json.JsonObject ?: return null
+        return lastObj["buySellRatio"]?.jsonPrimitive?.content?.toDoubleOrNull()
     }
 }

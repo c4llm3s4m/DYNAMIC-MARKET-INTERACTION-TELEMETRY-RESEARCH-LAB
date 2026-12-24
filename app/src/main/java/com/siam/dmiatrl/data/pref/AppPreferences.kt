@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.siam.dmiatrl.data.model.MarketSymbol
 import com.siam.dmiatrl.data.model.Timeframe
+import com.siam.dmiatrl.engine.TelemetryConfig
 import com.siam.dmiatrl.indicator.ravv.RavvSettings
 import com.siam.dmiatrl.indicator.rit.RawIntensitySettings
 import com.siam.dmiatrl.indicator.tsi.TsiSettings
@@ -25,6 +26,7 @@ class AppPreferences(context: Context) {
         private const val KEY_RAVV_SETTINGS_JSON = "ravv_settings_json"
         private const val KEY_TSI_SETTINGS_JSON = "tsi_settings_json"
         private const val KEY_RIT_SETTINGS_JSON = "rit_settings_json"
+        private const val KEY_TELEMETRY_CONFIG_JSON = "telemetry_config_json"
         private const val SYMBOLS_TTL_MS = 6L * 3_600_000L
     }
 
@@ -107,6 +109,18 @@ class AppPreferences(context: Context) {
         val clean = settings.validated()
         runCatching { json.encodeToString(clean) }.getOrNull()?.let { encoded ->
             prefs.edit().putString(KEY_RIT_SETTINGS_JSON, encoded).apply()
+        }
+    }
+
+    fun getTelemetryConfig(): TelemetryConfig {
+        val raw = prefs.getString(KEY_TELEMETRY_CONFIG_JSON, null) ?: return TelemetryConfig.DEFAULT
+        return runCatching { TelemetryConfig.lenientReadCodec.decodeFromString<TelemetryConfig>(raw) }
+            .getOrElse { TelemetryConfig.DEFAULT }
+    }
+
+    fun saveTelemetryConfig(config: TelemetryConfig) {
+        runCatching { TelemetryConfig.codec.encodeToString(config) }.getOrNull()?.let { encoded ->
+            prefs.edit().putString(KEY_TELEMETRY_CONFIG_JSON, encoded).apply()
         }
     }
 }

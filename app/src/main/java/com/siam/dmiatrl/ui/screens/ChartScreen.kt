@@ -71,10 +71,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material.icons.automirrored.filled.Rule
+import androidx.compose.material.icons.filled.Analytics
 import com.siam.dmiatrl.ui.components.ObservationInspector
 import com.siam.dmiatrl.ui.components.RavvSettingsSheet
 import com.siam.dmiatrl.ui.components.RawIntensitySettingsSheet
 import com.siam.dmiatrl.ui.components.SymbolSearchSheet
+import com.siam.dmiatrl.ui.components.TelemetryLabSheet
 import com.siam.dmiatrl.ui.components.TsiSettingsSheet
 import com.siam.dmiatrl.ui.rules.RuleStudioSheet
 import com.siam.dmiatrl.ui.theme.BearRed
@@ -114,6 +116,8 @@ fun ChartScreen(viewModel: ChartViewModel) {
     val ruleStudioDraft by viewModel.ruleStudioDraft.collectAsStateWithLifecycle()
     val isEditingExistingRule by viewModel.isEditingExistingRule.collectAsStateWithLifecycle()
     val ruleFeedback by viewModel.ruleFeedback.collectAsStateWithLifecycle()
+    val telemetryConfig by viewModel.telemetryConfig.collectAsStateWithLifecycle()
+    val fullTelemetry by viewModel.fullTelemetry.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val importLauncher = rememberLauncherForActivityResult(
@@ -135,6 +139,7 @@ fun ChartScreen(viewModel: ChartViewModel) {
     var showRavvSheet by remember { mutableStateOf(false) }
     var showTsiSheet by remember { mutableStateOf(false) }
     var showRitSheet by remember { mutableStateOf(false) }
+    var showTelemetryLab by remember { mutableStateOf(false) }
 
     // Light 1s ticker strictly for freshness age text (does not touch chart WebView)
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -168,6 +173,7 @@ fun ChartScreen(viewModel: ChartViewModel) {
             nowMs = nowMs,
             isDarkTheme = chrome.isDarkTheme,
             onOpenSymbolPicker = { showSymbolSheet = true },
+            onOpenTelemetryLab = { showTelemetryLab = true },
             onOpenRuleStudio = { viewModel.openRuleStudioBlank() },
             onToggleTheme = { viewModel.toggleTheme() },
             onRefresh = { viewModel.refresh() }
@@ -374,6 +380,7 @@ fun ChartScreen(viewModel: ChartViewModel) {
             matchingScannerSnapshot = telemetryAlignment?.snapshots?.lastOrNull(),
             alignedOiContracts = selTsiBar?.alignedOiContracts,
             oiStatusLabel = oiStatusLabel,
+            fullTelemetry = fullTelemetry,
             onSaveSnapshot = { viewModel.saveActiveSelectionObservation() },
             onCreateRule = { viewModel.openRuleStudioForSelection() }
         )
@@ -446,6 +453,17 @@ fun ChartScreen(viewModel: ChartViewModel) {
             onDismiss = { showRitSheet = false }
         )
     }
+
+    if (showTelemetryLab) {
+        TelemetryLabSheet(
+            state = fullTelemetry,
+            config = telemetryConfig,
+            onApplyConfig = { viewModel.updateTelemetryConfig(it) },
+            onResetConfig = { viewModel.resetTelemetryConfig() },
+            onRefreshExtras = { viewModel.refreshTelemetryExtras() },
+            onDismiss = { showTelemetryLab = false }
+        )
+    }
 }
 
 @Composable
@@ -459,6 +477,7 @@ private fun TopChartHeader(
     nowMs: Long,
     isDarkTheme: Boolean,
     onOpenSymbolPicker: () -> Unit,
+    onOpenTelemetryLab: () -> Unit,
     onOpenRuleStudio: () -> Unit,
     onToggleTheme: () -> Unit,
     onRefresh: () -> Unit
@@ -487,6 +506,14 @@ private fun TopChartHeader(
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     FreshnessPill(freshness = freshness, nowMs = nowMs)
+                    IconButton(onClick = onOpenTelemetryLab, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.Analytics,
+                            contentDescription = "Open Telemetry Cards 1-9",
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     IconButton(onClick = onOpenRuleStudio, modifier = Modifier.size(34.dp)) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Rule,

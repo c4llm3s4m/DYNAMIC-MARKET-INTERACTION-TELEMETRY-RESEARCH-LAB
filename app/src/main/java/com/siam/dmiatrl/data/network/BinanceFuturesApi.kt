@@ -124,6 +124,36 @@ class BinanceFuturesApi(
         return BinanceParsers.parseLiveOpenInterest(body, safeSymbol, period)
     }
 
+    suspend fun fetchPremiumIndex(symbol: String): PremiumIndexSample? {
+        val safeSymbol = symbol.trim().uppercase()
+        val body = executeGet("$baseUrl/fapi/v1/premiumIndex?symbol=$safeSymbol")
+        return BinanceParsers.parsePremiumIndex(body, safeSymbol)
+    }
+
+    suspend fun fetchTopTraderPositionHist(symbol: String, period: String, limit: Int = 50): List<RatioSample> {
+        val safeSymbol = symbol.trim().uppercase()
+        val body = executeGet("$baseUrl/futures/data/topLongShortPositionRatio?symbol=$safeSymbol&period=$period&limit=${limit.coerceIn(1, 500)}")
+        return BinanceParsers.parseRatioSeries(body)
+    }
+
+    suspend fun fetchGlobalLongShortHist(symbol: String, period: String, limit: Int = 50): List<RatioSample> {
+        val safeSymbol = symbol.trim().uppercase()
+        val body = executeGet("$baseUrl/futures/data/globalLongShortAccountRatio?symbol=$safeSymbol&period=$period&limit=${limit.coerceIn(1, 500)}")
+        return BinanceParsers.parseRatioSeries(body)
+    }
+
+    suspend fun fetchTopAccountRatioLatest(symbol: String, period: String): Double? {
+        val safeSymbol = symbol.trim().uppercase()
+        val body = executeGet("$baseUrl/futures/data/topLongShortAccountRatio?symbol=$safeSymbol&period=$period&limit=1")
+        return BinanceParsers.parseRatioSeries(body).lastOrNull()?.ratio
+    }
+
+    suspend fun fetchTakerBuySellRatioLatest(symbol: String, period: String): Double? {
+        val safeSymbol = symbol.trim().uppercase()
+        val body = executeGet("$baseUrl/futures/data/takerlongshortRatio?symbol=$safeSymbol&period=$period&limit=1")
+        return BinanceParsers.parseTakerBuySellRatio(body)
+    }
+
     private suspend fun executeGet(url: String): String {
         rateLimiter.awaitGate()
         return withContext(Dispatchers.IO) {

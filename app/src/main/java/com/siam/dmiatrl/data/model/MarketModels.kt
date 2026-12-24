@@ -69,8 +69,15 @@ data class Candle(
     val volume: Double,
     val quoteVolume: Double = 0.0,
     val trades: Long = 0L,
-    val isClosed: Boolean
+    val isClosed: Boolean,
+    val takerBuyBaseVolume: Double = 0.0
 ) {
+    val takerSellBaseVolume: Double
+        get() = (volume - takerBuyBaseVolume).coerceAtLeast(0.0)
+
+    val volumeDelta: Double
+        get() = takerBuyBaseVolume - takerSellBaseVolume
+
     val timeSeconds: Long
         get() = openTimeMs / 1000L
 

@@ -33,6 +33,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.siam.dmiatrl.chart.selection.ChartSelection
 import com.siam.dmiatrl.chart.selection.ObservationDataStatus
+import com.siam.dmiatrl.engine.FullTelemetryState
 import com.siam.dmiatrl.telemetry.IndicatorBarSnapshot
 import com.siam.dmiatrl.telemetry.TelemetryAvailability
 import com.siam.dmiatrl.telemetry.TelemetrySnapshot
@@ -63,6 +64,7 @@ fun ObservationInspector(
     matchingScannerSnapshot: TelemetrySnapshot? = null,
     alignedOiContracts: Double? = null,
     oiStatusLabel: String? = null,
+    fullTelemetry: FullTelemetryState? = null,
     onSaveSnapshot: (() -> Unit)? = null,
     onCreateRule: (() -> Unit)? = null
 ) {
@@ -209,7 +211,16 @@ fun ObservationInspector(
                                     "NO DATA (not imported)"
                                 }
                                 MetricCell("OI", oiText, valueColor = if (alignedOiContracts != null) MaterialTheme.colorScheme.onSurface else WarnAmber)
-                                MetricCell("Scanner Telemetry", scannerText, valueColor = if (matchingScannerSnapshot != null) BullGreen else MaterialTheme.colorScheme.onSurfaceVariant)
+                                MetricCell("Scanner CSV", scannerText, valueColor = if (matchingScannerSnapshot != null) BullGreen else MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if (fullTelemetry != null) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                val c8 = fullTelemetry.card8
+                                Text(
+                                    text = "Cards 1–9 (${fullTelemetry.configTag}): ${fullTelemetry.confirmedStage} · S/T/I/C/TR ${c8.structuralDirectionScore}/${c8.tacticalDirectionScore}/${c8.inventoryScore}/${c8.crowdingRiskScore}/${c8.tradeabilityScore} · ${fullTelemetry.card7.activeRegime}",
+                                    style = MaterialTheme.typography.labelSmall.merge(TabularNumStyle),
+                                    color = MaterialTheme.colorScheme.primary
+                                )
                             }
                         }
 

@@ -20,7 +20,7 @@ class SqliteCandleCache(context: Context) :
 
     companion object {
         private const val DB_NAME = "dmiatrl_candles.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
         private const val TABLE = "closed_candles"
     }
 
@@ -44,6 +44,7 @@ class SqliteCandleCache(context: Context) :
                 volume REAL NOT NULL,
                 quote_volume REAL NOT NULL,
                 trades INTEGER NOT NULL,
+                taker_buy_base_vol REAL NOT NULL DEFAULT 0.0,
                 PRIMARY KEY (symbol, timeframe, open_time_ms)
             ) WITHOUT ROWID
             """.trimIndent()
@@ -51,9 +52,11 @@ class SqliteCandleCache(context: Context) :
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Pure cache database; safe to recreate on schema bump.
-        db.execSQL("DROP TABLE IF EXISTS $TABLE")
-        onCreate(db)
+        if (oldVersion < 2) {
+            runCatching {
+                db.execSQL("ALTER TABLE $TABLE ADD COLUMN taker_buy_base_vol REAL NOT NULL DEFAULT 0.0")
+            }
+        }
     }
 
     override suspend fun loadLatest(symbol: String, timeframe: Timeframe, limit: Int): List<Candle> =
@@ -63,7 +66,7 @@ class SqliteCandleCache(context: Context) :
             val rows = ArrayList<Candle>()
             readableDatabase.rawQuery(
                 """
-                SELECT open_time_ms, close_time_ms, open, high, low, close, volume, quote_volume, trades
+                SELECT open_time_ms, close_time_ms, open, high, low, close, volume, quote_volume, trades, taker_buy_base_vol
                 FROM $TABLE
                 WHERE symbol = ? AND timeframe = ?
                 ORDER BY open_time_ms DESC
@@ -83,7 +86,8 @@ class SqliteCandleCache(context: Context) :
                             volume = cursor.getDouble(6),
                             quoteVolume = cursor.getDouble(7),
                             trades = cursor.getLong(8),
-                            isClosed = true
+                            isClosed = true,
+                            takerBuyBaseVolume = cursor.getDouble(9)
                         )
                     )
                 }
@@ -103,7 +107,7 @@ class SqliteCandleCache(context: Context) :
         val rows = ArrayList<Candle>()
         readableDatabase.rawQuery(
             """
-            SELECT open_time_ms, close_time_ms, open, high, low, close, volume, quote_volume, trades
+            SELECT open_time_ms, close_time_ms, open, high, low, close, volume, quote_volume, trades, taker_buy_base_vol
             FROM $TABLE
             WHERE symbol = ? AND timeframe = ? AND open_time_ms < ?
             ORDER BY open_time_ms DESC
@@ -123,7 +127,8 @@ class SqliteCandleCache(context: Context) :
                         volume = cursor.getDouble(6),
                         quoteVolume = cursor.getDouble(7),
                         trades = cursor.getLong(8),
-                        isClosed = true
+                        isClosed = true,
+                        takerBuyBaseVolume = cursor.getDouble(9)
                     )
                 )
             }
@@ -147,8 +152,8 @@ class SqliteCandleCache(context: Context) :
                 """
                 INSERT OR REPLACE INTO $TABLE (
                     symbol, timeframe, open_time_ms, close_time_ms,
-                    open, high, low, close, volume, quote_volume, trades
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    open, high, low, close, volume, quote_volume, trades, taker_buy_base_vol
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """.trimIndent()
             )
             for (c in closedOnly) {
@@ -164,6 +169,7 @@ class SqliteCandleCache(context: Context) :
                 stmt.bindDouble(9, c.volume)
                 stmt.bindDouble(10, c.quoteVolume)
                 stmt.bindLong(11, c.trades)
+                stmt.bindDouble(12, c.takerBuyBaseVolume)
                 stmt.executeInsert()
             }
             stmt.close()
