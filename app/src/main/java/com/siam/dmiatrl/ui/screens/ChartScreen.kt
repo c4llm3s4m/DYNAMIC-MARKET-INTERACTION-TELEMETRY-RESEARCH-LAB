@@ -109,6 +109,8 @@ fun ChartScreen(viewModel: ChartViewModel) {
     val telemetryAlignment by viewModel.telemetryAlignment.collectAsStateWithLifecycle()
     val telemetryConfig by viewModel.telemetryConfig.collectAsStateWithLifecycle()
     val fullTelemetry by viewModel.fullTelemetry.collectAsStateWithLifecycle()
+    val selectedBarTelemetry by viewModel.selectedBarTelemetry.collectAsStateWithLifecycle()
+    val isSelectedBarHistorical by viewModel.isSelectedBarHistorical.collectAsStateWithLifecycle()
 
     // Integrated Rule Studio & Harvester flows
     val savedRules by viewModel.savedRules.collectAsStateWithLifecycle()
@@ -416,6 +418,8 @@ fun ChartScreen(viewModel: ChartViewModel) {
             alignedOiContracts = selTsiBar?.alignedOiContracts,
             oiStatusLabel = oiStatusLabel,
             fullTelemetry = fullTelemetry,
+            selectedBarTelemetry = selectedBarTelemetry,
+            isSelectedBarHistorical = isSelectedBarHistorical,
             onSaveSnapshot = { viewModel.saveActiveSelectionObservation() },
             onCreateRule = {
                 viewModel.refreshRulesAndHarvester()

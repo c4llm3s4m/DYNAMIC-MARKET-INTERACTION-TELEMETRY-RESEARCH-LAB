@@ -2,7 +2,10 @@ package com.siam.dmiatrl.harvester
 
 import android.content.Context
 import com.siam.dmiatrl.data.model.Timeframe
+import com.siam.dmiatrl.data.network.BinanceFuturesApi
+import com.siam.dmiatrl.engine.FullTelemetryEvaluator
 import com.siam.dmiatrl.engine.FullTelemetryState
+import com.siam.dmiatrl.engine.TelemetryConfig
 import com.siam.dmiatrl.indicator.rit.RawIntensityBarOutput
 import com.siam.dmiatrl.indicator.tsi.TsiBarOutput
 import com.siam.dmiatrl.rule.EvalTelemetryFrame
@@ -17,10 +20,15 @@ import com.siam.dmiatrl.telemetry.ObservationSourceType
 import com.siam.dmiatrl.telemetry.TelemetryAvailability
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.OutputStream
 import java.util.UUID
@@ -49,7 +57,9 @@ data class RuleEvalDecision(
 class HarvesterCoordinator(
     context: Context,
     val ruleStore: SqliteRuleStore,
-    val store: SqliteHarvesterStore
+    val store: SqliteHarvesterStore,
+    private val api: BinanceFuturesApi? = null,
+    private val configProvider: () -> TelemetryConfig = { TelemetryConfig.DEFAULT }
 ) {
     private data class RingEntry(
         val frame: EvalTelemetryFrame,
@@ -58,6 +68,15 @@ class HarvesterCoordinator(
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var activeChartKey: String? = null
+
+    private var bgPollJob: Job? = null
+
+    fun setActiveChartMarket(symbol: String, timeframe: Timeframe) {
+        activeChartKey = "${symbol.trim().uppercase()}|${timeframe.apiValue}"
+    }
 
     val skipTracker = RuleSkipTracker()
 
@@ -205,6 +224,7 @@ class HarvesterCoordinator(
             store.upsertSession(session)
             _lastNotice.value = "Started Capture When: '${pinned.name}' pinned at rev ${pinned.revision}."
             refreshState()
+            ensureBackgroundPollerState()
         }
     }
 
@@ -236,6 +256,7 @@ class HarvesterCoordinator(
             store.pruneIndependentOlderThan(cutoff)
             _lastNotice.value = "Started Independent Harvest (${session.symbols.joinToString(", ")})."
             refreshState()
+            ensureBackgroundPollerState()
         }
     }
 
@@ -256,6 +277,115 @@ class HarvesterCoordinator(
             }
             _lastNotice.value = "Stopped session $sessionId."
             refreshState()
+            ensureBackgroundPollerState()
+        }
+    }
+
+    /**
+     * Lightweight, rate-limit-safe app-scoped multi-symbol poller.
+     * Polls ONLY `(symbol, timeframe)` pairs NOT currently open on the chart (max 8 pairs),
+     * sequentially, stamping exact per-symbol `symbolCapturedAtMs` right when each fetch completes.
+     */
+    private fun ensureBackgroundPollerState() {
+        val restApi = api ?: return
+        val running = _sessions.value.filter { it.status == HarvestSessionStatus.RUNNING }
+        val neededPairs = LinkedHashSet<Pair<String, Timeframe>>()
+        for (s in running) {
+            for (sym in s.symbols) {
+                for (tf in s.timeframes) {
+                    val pairKey = "${sym.trim().uppercase()}|${tf.apiValue}"
+                    if (pairKey != activeChartKey) {
+                        neededPairs.add(sym.trim().uppercase() to tf)
+                        if (neededPairs.size >= MAX_BG_PAIRS) break
+                    }
+                }
+                if (neededPairs.size >= MAX_BG_PAIRS) break
+            }
+            if (neededPairs.size >= MAX_BG_PAIRS) break
+        }
+        if (neededPairs.isEmpty()) {
+            bgPollJob?.cancel()
+            bgPollJob = null
+            return
+        }
+        if (bgPollJob?.isActive == true) return
+        bgPollJob = scope.launch {
+            while (isActive) {
+                val activeSessions = _sessions.value.filter { it.status == HarvestSessionStatus.RUNNING }
+                if (activeSessions.isEmpty()) break
+                val targets = LinkedHashSet<Pair<String, Timeframe>>()
+                for (s in activeSessions) {
+                    for (sym in s.symbols) {
+                        for (tf in s.timeframes) {
+                            val k = "${sym.trim().uppercase()}|${tf.apiValue}"
+                            if (k != activeChartKey && targets.size < MAX_BG_PAIRS) {
+                                targets.add(sym.trim().uppercase() to tf)
+                            }
+                        }
+                    }
+                }
+                if (targets.isEmpty()) break
+                val cfg = configProvider()
+                for ((sym, tf) in targets) {
+                    if (!isActive) break
+                    val period = if (tf == Timeframe.M1) "5m" else tf.apiValue
+                    runCatching {
+                        val bundle = coroutineScope {
+                            val kDef = async { restApi.fetchKlines(sym, tf, limit = 100) }
+                            val oiDef = async { runCatching { restApi.fetchOpenInterestHist(sym, period, limit = 60) }.getOrElse { emptyList() } }
+                            val premDef = async { runCatching { restApi.fetchPremiumIndex(sym) }.getOrNull() }
+                            val topDef = async { runCatching { restApi.fetchTopTraderPositionHist(sym, period, 50) }.getOrElse { emptyList() } }
+                            val glsDef = async { runCatching { restApi.fetchGlobalLongShortHist(sym, period, 50) }.getOrElse { emptyList() } }
+                            val takerDef = async { runCatching { restApi.fetchTakerBuySellRatioLatest(sym, period) }.getOrNull() }
+                            val topAccDef = async { runCatching { restApi.fetchTopAccountRatioLatest(sym, period) }.getOrNull() }
+                            val candles = kDef.await()
+                            // Exact per-symbol timestamp immediately after fetch finishes (no batch clock skew).
+                            val symCapMs = System.currentTimeMillis()
+                            Triple(candles, oiDef.await(), Pair(symCapMs, listOf(premDef.await(), topDef.await(), glsDef.await(), takerDef.await(), topAccDef.await())))
+                        }
+                        val candles = bundle.first
+                        if (candles.isNotEmpty()) {
+                            val oiList = bundle.second
+                            val symCapMs = bundle.third.first
+                            val extras = bundle.third.second
+                            @Suppress("UNCHECKED_CAST")
+                            val prem = extras[0] as? com.siam.dmiatrl.data.network.PremiumIndexSample
+                            @Suppress("UNCHECKED_CAST")
+                            val topPos = extras[1] as List<com.siam.dmiatrl.data.network.RatioSample>
+                            @Suppress("UNCHECKED_CAST")
+                            val gls = extras[2] as List<com.siam.dmiatrl.data.network.RatioSample>
+                            val taker = extras[3] as? Double
+                            val topAcc = extras[4] as? Double
+                            val latestBar = candles.last()
+                            val state = FullTelemetryEvaluator.evaluate(
+                                symbol = sym,
+                                timeframe = tf,
+                                candles = candles,
+                                oiHist = oiList,
+                                premiumIndex = prem,
+                                topPositions = topPos,
+                                globalLongShort = gls,
+                                takerBuySellRatio = taker,
+                                topAccountRatio = topAcc,
+                                livePrice = latestBar.close,
+                                config = cfg,
+                                capturedAtMs = symCapMs
+                            )
+                            onTelemetryTick(
+                                state = state,
+                                tsiBar = null,
+                                ritBar = null,
+                                isClosed = latestBar.isClosed,
+                                symbolCapturedAtMs = symCapMs
+                            )
+                        }
+                    }
+                }
+                val intervalMs = activeSessions.minOfOrNull { it.config.samplingIntervalMs }
+                    ?.coerceAtLeast(MIN_BG_POLL_INTERVAL_MS) ?: MIN_BG_POLL_INTERVAL_MS
+                delay(intervalMs)
+            }
+            bgPollJob = null
         }
     }
 
@@ -668,6 +798,8 @@ class HarvesterCoordinator(
     }
 
     companion object {
+        private const val MAX_BG_PAIRS = 8
+        private const val MIN_BG_POLL_INTERVAL_MS = 15_000L
         private val CORE_TRAJECTORY_KEYS = setOf(
             "scanner.structuralDirectionScore",
             "scanner.tacticalDirectionScore",

@@ -63,6 +63,8 @@ fun ObservationInspector(
     alignedOiContracts: Double? = null,
     oiStatusLabel: String? = null,
     fullTelemetry: FullTelemetryState? = null,
+    selectedBarTelemetry: FullTelemetryState? = null,
+    isSelectedBarHistorical: Boolean = false,
     onSaveSnapshot: (() -> Unit)? = null,
     onCreateRule: (() -> Unit)? = null,
     onInspectHistory: (() -> Unit)? = null
@@ -212,13 +214,37 @@ fun ObservationInspector(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            if (fullTelemetry != null) {
+                            val activeCards = if (selection is ChartSelection.CandleSelection && isSelectedBarHistorical) {
+                                selectedBarTelemetry
+                            } else {
+                                selectedBarTelemetry ?: fullTelemetry
+                            }
+                            if (activeCards != null) {
                                 Spacer(modifier = Modifier.height(6.dp))
-                                val c8 = fullTelemetry.card8
+                                val c8 = activeCards.card8
+                                val modeTag = if (isSelectedBarHistorical && selection is ChartSelection.CandleSelection) {
+                                    "HIST causal"
+                                } else {
+                                    "LIVE"
+                                }
                                 Text(
-                                    text = "Cards 1–9 (${fullTelemetry.configTag}): ${fullTelemetry.confirmedStage} · S/T/I/C/TR ${c8.structuralDirectionScore}/${c8.tacticalDirectionScore}/${c8.inventoryScore}/${c8.crowdingRiskScore}/${c8.tradeabilityScore} · ${fullTelemetry.card7.activeRegime}",
+                                    text = "Cards 1–9 [$modeTag] (${activeCards.configTag}): ${activeCards.confirmedStage} · S/T/I/C/TR ${c8.structuralDirectionScore}/${c8.tacticalDirectionScore}/${c8.inventoryScore}/${c8.crowdingRiskScore}/${c8.tradeabilityScore} · ${activeCards.card7.activeRegime}",
                                     style = MaterialTheme.typography.labelSmall.merge(TabularNumStyle),
                                     color = MaterialTheme.colorScheme.primary
+                                )
+                                if (isSelectedBarHistorical && selection is ChartSelection.CandleSelection) {
+                                    Text(
+                                        text = "Causal bar snapshot — live funding/basis/latest ratios omitted",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            } else if (isSelectedBarHistorical && selection is ChartSelection.CandleSelection) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "Cards 1–9 [HIST]: Computing causal bar telemetry…",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }

@@ -1,20 +1,24 @@
 package com.siam.dmiatrl
 
 import android.app.Application
+import com.siam.dmiatrl.data.network.BinanceFuturesApi
+import com.siam.dmiatrl.data.pref.AppPreferences
 import com.siam.dmiatrl.harvester.HarvesterCoordinator
 import com.siam.dmiatrl.harvester.SqliteHarvesterStore
 import com.siam.dmiatrl.rule.SqliteRuleStore
 import com.siam.dmiatrl.telemetry.SqliteTelemetryStore
 
 /**
- * App-scoped container keeping research stores and [HarvesterCoordinator] tied to the
- * application process lifetime rather than any single screen or ViewModel.
- *
- * NOTE: Monitoring runs strictly while the app process is alive; no fragile foreground
- * service claims guaranteed 24/7 uninterrupted capture. Orphaned `RUNNING` sessions are
- * recovered and marked `INTERRUPTED` on next process startup.
+ * App-scoped container keeping research stores, shared rate-limited Binance client,
+ * and [HarvesterCoordinator] tied to the application process lifetime.
  */
 class DmiatrlApplication : Application() {
+
+    lateinit var api: BinanceFuturesApi
+        private set
+
+    lateinit var prefs: AppPreferences
+        private set
 
     lateinit var telemetryStore: SqliteTelemetryStore
         private set
@@ -30,13 +34,17 @@ class DmiatrlApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        api = BinanceFuturesApi()
+        prefs = AppPreferences(this)
         telemetryStore = SqliteTelemetryStore(this)
         ruleStore = SqliteRuleStore(this)
         harvesterStore = SqliteHarvesterStore(this)
         harvesterCoordinator = HarvesterCoordinator(
             context = this,
             ruleStore = ruleStore,
-            store = harvesterStore
+            store = harvesterStore,
+            api = api,
+            configProvider = { prefs.getTelemetryConfig() }
         )
     }
 }

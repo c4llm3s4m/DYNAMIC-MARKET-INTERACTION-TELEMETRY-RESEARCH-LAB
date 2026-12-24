@@ -27,6 +27,7 @@ import com.siam.dmiatrl.data.network.RateLimitException
 import com.siam.dmiatrl.data.network.RatioSample
 import com.siam.dmiatrl.data.pref.AppPreferences
 import com.siam.dmiatrl.data.repository.MarketDataRepository
+import com.siam.dmiatrl.engine.CausalTelemetryResolver
 import com.siam.dmiatrl.engine.FullTelemetryEvaluator
 import com.siam.dmiatrl.engine.FullTelemetryState
 import com.siam.dmiatrl.engine.TelemetryConfig
@@ -117,7 +118,7 @@ class ChartViewModel(
 ) : AndroidViewModel(application) {
 
     private val app = application as DmiatrlApplication
-    private val prefs = AppPreferences(application)
+    private val prefs = app.prefs
     private val cache = SqliteCandleCache(application)
     private val oiCache = SqliteOiCache(application)
     private val telemetryStore = app.telemetryStore
@@ -126,7 +127,8 @@ class ChartViewModel(
     private val harvesterCoordinator = app.harvesterCoordinator
     private val telemetryImporter = TelemetryImportService(telemetryStore)
     private val stateJson = Json { ignoreUnknownKeys = true }
-    private val api = BinanceFuturesApi()
+    // Share the app-scoped rate-limited API client with HarvesterCoordinator.
+    private val api = app.api
 
     private val initialRavvSettings = prefs.getRavvSettings()
     private val initialTsiSettings = prefs.getTsiSettings()
@@ -232,12 +234,20 @@ class ChartViewModel(
     private val _fullTelemetry = MutableStateFlow<FullTelemetryState?>(null)
     val fullTelemetry: StateFlow<FullTelemetryState?> = _fullTelemetry.asStateFlow()
 
+    private val _selectedBarTelemetry = MutableStateFlow<FullTelemetryState?>(null)
+    val selectedBarTelemetry: StateFlow<FullTelemetryState?> = _selectedBarTelemetry.asStateFlow()
+
+    private val _isSelectedBarHistorical = MutableStateFlow(false)
+    val isSelectedBarHistorical: StateFlow<Boolean> = _isSelectedBarHistorical.asStateFlow()
+
     private var cachedPremiumIndex: PremiumIndexSample? = null
     private var cachedTopPositions: List<RatioSample> = emptyList()
     private var cachedGlobalLs: List<RatioSample> = emptyList()
     private var cachedTakerRatio: Double? = null
     private var cachedTopAccountRatio: Double? = null
     private var extrasFetchJob: Job? = null
+    private var extrasPollLoopJob: Job? = null
+    private var lastLiveTelemetryEvalMs: Long = 0L
     private var extrasSymTfKey: String = ""
 
     private var oiFetchJob: Job? = null
@@ -265,12 +275,16 @@ class ChartViewModel(
     init {
         val initial = _chromeState.value
         updateActiveMetadata(initial.selectedSymbol, availableSymbols.value)
+        harvesterCoordinator.setActiveChartMarket(initial.selectedSymbol, initial.selectedTimeframe)
         repository.selectMarket(initial.selectedSymbol, initial.selectedTimeframe)
         syncOiHistory(initial.selectedSymbol, initial.selectedTimeframe, force = true)
         syncTelemetryExtras(initial.selectedSymbol, initial.selectedTimeframe, force = true)
         refreshTelemetryCountAndHistory()
         refreshRulesAndHarvester()
-        initial.selection?.let { refreshTelemetryAlignment(it) }
+        initial.selection?.let {
+            refreshTelemetryAlignment(it)
+            recomputeSelectedBarTelemetry(it)
+        }
 
         viewModelScope.launch {
             availableSymbols.collect { list ->
@@ -299,9 +313,11 @@ class ChartViewModel(
                     recomputeTsiSeries(window, _chromeState.value.tsiSettings, _oiCoverage.value)
                     recomputeRitSeries(window, _chromeState.value.ritSettings)
                     recomputeFullTelemetry()
-                    // Refresh / paginate OI when closed candle advances OR older candles are prepended
+                    recomputeSelectedBarTelemetry(_chromeState.value.selection)
+                    // Refresh / paginate OI unconditionally on closed-bar advance or left-edge prepend
+                    // (decoupled from tsiSettings.enabled because Cards 1–9 require OI).
                     val oiSyncKey = "${key.symbol}_${key.timeframe.apiValue}_${key.firstOpenMs}_${key.lastClosedOpenMs}"
-                    if (oiSyncKey != lastOiKey && key.closedCount > 0 && _chromeState.value.tsiSettings.enabled) {
+                    if (oiSyncKey != lastOiKey && key.closedCount > 0) {
                         syncOiHistory(key.symbol, key.timeframe, force = false)
                     }
                 }
@@ -312,6 +328,7 @@ class ChartViewModel(
             oiCoverage.collect { cov ->
                 recomputeTsiSeries(windowState.value, _chromeState.value.tsiSettings, cov)
                 recomputeFullTelemetry()
+                recomputeSelectedBarTelemetry(_chromeState.value.selection)
             }
         }
 
@@ -392,6 +409,13 @@ class ChartViewModel(
                         timeframe = window.timeframe,
                         rawSettings = ritSettings
                     )
+                }
+
+                // Throttled live Cards 1–9 recompute feeding Harvester & forward outcomes on intra-bar ticks.
+                val nowMs = System.currentTimeMillis()
+                if (tick.isClosed || nowMs - lastLiveTelemetryEvalMs >= LIVE_TELEMETRY_THROTTLE_MS) {
+                    lastLiveTelemetryEvalMs = nowMs
+                    recomputeFullTelemetry()
                 }
             }
         }
@@ -816,6 +840,8 @@ class ChartViewModel(
         _tsiLiveBar.value = null
         _ritLiveBar.value = null
         _telemetryAlignment.value = null
+        _selectedBarTelemetry.value = null
+        _isSelectedBarHistorical.value = false
         _chromeState.update {
             it.copy(
                 selectedSymbol = clean,
@@ -825,6 +851,7 @@ class ChartViewModel(
                 statusNotice = null
             )
         }
+        harvesterCoordinator.setActiveChartMarket(clean, _chromeState.value.selectedTimeframe)
         repository.selectMarket(clean, _chromeState.value.selectedTimeframe)
         syncOiHistory(clean, _chromeState.value.selectedTimeframe, force = true)
         syncTelemetryExtras(clean, _chromeState.value.selectedTimeframe, force = true)
@@ -841,6 +868,8 @@ class ChartViewModel(
         _tsiLiveBar.value = null
         _ritLiveBar.value = null
         _telemetryAlignment.value = null
+        _selectedBarTelemetry.value = null
+        _isSelectedBarHistorical.value = false
         _chromeState.update {
             it.copy(
                 selectedTimeframe = timeframe,
@@ -850,6 +879,7 @@ class ChartViewModel(
                 statusNotice = null
             )
         }
+        harvesterCoordinator.setActiveChartMarket(_chromeState.value.selectedSymbol, timeframe)
         repository.selectMarket(_chromeState.value.selectedSymbol, timeframe)
         syncOiHistory(_chromeState.value.selectedSymbol, timeframe, force = true)
         syncTelemetryExtras(_chromeState.value.selectedSymbol, timeframe, force = true)
@@ -889,6 +919,7 @@ class ChartViewModel(
             is ChartSelectionValidator.ValidationResult.Valid -> {
                 persistSelection(result.selection)
                 refreshTelemetryAlignment(result.selection)
+                recomputeSelectedBarTelemetry(result.selection)
                 _chromeState.update {
                     it.copy(
                         selection = result.selection,
@@ -987,6 +1018,8 @@ class ChartViewModel(
     fun clearSelection() {
         persistSelection(null)
         _telemetryAlignment.value = null
+        _selectedBarTelemetry.value = null
+        _isSelectedBarHistorical.value = false
         _filterHistoryByChartRange.value = false
         _chromeState.update {
             it.copy(
@@ -1331,7 +1364,7 @@ class ChartViewModel(
         val chrome = _chromeState.value
         val sel = chrome.selection
         val align = _telemetryAlignment.value
-        val ft = _fullTelemetry.value
+        val ft = _selectedBarTelemetry.value ?: _fullTelemetry.value
         val conditions = ArrayList<RuleCondition>()
 
         // Seed verified telemetry only (NEVER RAVV).
@@ -1472,7 +1505,48 @@ class ChartViewModel(
                     cachedTakerRatio = taker
                     cachedTopAccountRatio = topAcc
                     recomputeFullTelemetry()
+                    recomputeSelectedBarTelemetry(_chromeState.value.selection)
                 }
+            }
+        }
+    }
+
+    private fun recomputeSelectedBarTelemetry(selection: ChartSelection?) {
+        val candleSel = selection as? ChartSelection.CandleSelection
+        if (candleSel == null) {
+            _selectedBarTelemetry.value = null
+            _isSelectedBarHistorical.value = false
+            return
+        }
+        val window = windowState.value
+        val candles = window.allCandlesAscending()
+        val latestOpen = window.latestCandle?.openTimeMs ?: -1L
+        val isHistorical = candleSel.openTimeMs < latestOpen
+        _isSelectedBarHistorical.value = isHistorical
+        if (!isHistorical) {
+            _selectedBarTelemetry.value = _fullTelemetry.value
+            return
+        }
+        val cov = _oiCoverage.value
+        val oiList = if (cov.symbol == window.symbol && cov.timeframe == window.timeframe) cov.samples else emptyList()
+        val cfg = _telemetryConfig.value
+        val topPos = cachedTopPositions
+        val gls = cachedGlobalLs
+        viewModelScope.launch {
+            val evaluated = withContext(Dispatchers.Default) {
+                CausalTelemetryResolver.evaluateAtCandle(
+                    symbol = candleSel.symbol,
+                    timeframe = candleSel.timeframe,
+                    targetOpenTimeMs = candleSel.openTimeMs,
+                    candles = candles,
+                    oiHist = oiList,
+                    topPositions = topPos,
+                    globalLongShort = gls,
+                    config = cfg
+                )
+            }
+            if ((_chromeState.value.selection as? ChartSelection.CandleSelection)?.openTimeMs == candleSel.openTimeMs) {
+                _selectedBarTelemetry.value = evaluated
             }
         }
     }
@@ -1506,6 +1580,9 @@ class ChartViewModel(
             }
             if (_chromeState.value.selectedSymbol == window.symbol && _chromeState.value.selectedTimeframe == window.timeframe) {
                 _fullTelemetry.value = state
+                if (!_isSelectedBarHistorical.value && _chromeState.value.selection is ChartSelection.CandleSelection) {
+                    _selectedBarTelemetry.value = state
+                }
                 val latest = window.latestCandle
                 harvesterCoordinator.onTelemetryTick(
                     state = state,
@@ -1542,10 +1619,26 @@ class ChartViewModel(
 
     fun onHostStarted() {
         repository.resumeStream()
+        startPeriodicExtrasPolling()
     }
 
     fun onHostStopped() {
         repository.pauseStream()
+        extrasPollLoopJob?.cancel()
+        extrasPollLoopJob = null
+    }
+
+    private fun startPeriodicExtrasPolling() {
+        if (extrasPollLoopJob?.isActive == true) return
+        extrasPollLoopJob = viewModelScope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(EXTRAS_POLL_INTERVAL_MS)
+                if (checkNetworkConnected()) {
+                    val chrome = _chromeState.value
+                    syncTelemetryExtras(chrome.selectedSymbol, chrome.selectedTimeframe, force = true)
+                }
+            }
+        }
     }
 
     private fun checkNetworkConnected(): Boolean {
@@ -1559,6 +1652,7 @@ class ChartViewModel(
     override fun onCleared() {
         oiFetchJob?.cancel()
         extrasFetchJob?.cancel()
+        extrasPollLoopJob?.cancel()
         repository.close()
         cache.close()
         oiCache.close()
@@ -1566,6 +1660,8 @@ class ChartViewModel(
     }
 
     companion object {
+        private const val LIVE_TELEMETRY_THROTTLE_MS = 3_000L
+        private const val EXTRAS_POLL_INTERVAL_MS = 30_000L
         private const val KEY_SYMBOL = "dmiatrl_symbol"
         private const val KEY_TIMEFRAME = "dmiatrl_timeframe"
         private const val KEY_DARK_THEME = "dmiatrl_dark_theme"
