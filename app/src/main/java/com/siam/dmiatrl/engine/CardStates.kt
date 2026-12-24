@@ -230,6 +230,7 @@ data class FullTelemetryState(
     val barOpenTimeMs: Long,
     val capturedAtMs: Long,
     val configTag: String,
+    val livePrice: Double = 0.0,
     val card12: Card12PositioningState = Card12PositioningState(),
     val card3: Card3SmpeState = Card3SmpeState(),
     val card45: Card45CarryState = Card45CarryState(),
@@ -253,6 +254,12 @@ data class FullTelemetryState(
      * and Observation saving use the exact same field catalog seamlessly.
      */
     fun toNumericMap(): Map<String, Double> = buildMap {
+        val px = when {
+            livePrice.isFinite() && livePrice > 0.0 -> livePrice
+            card45.markPrice != null && card45.markPrice.isFinite() && card45.markPrice > 0.0 -> card45.markPrice
+            else -> null
+        }
+        if (px != null) put("scanner.livePrice", px)
         put("scanner.structuralDirectionScore", card8.structuralDirectionScore.toDouble())
         put("scanner.tacticalDirectionScore", card8.tacticalDirectionScore.toDouble())
         put("scanner.inventoryScore", card8.inventoryScore.toDouble())

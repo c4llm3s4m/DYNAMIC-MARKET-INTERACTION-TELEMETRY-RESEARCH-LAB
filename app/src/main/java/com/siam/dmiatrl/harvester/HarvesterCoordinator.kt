@@ -164,7 +164,11 @@ class HarvesterCoordinator(
             barElapsedRatio = if (verifiedClosed) 1.0 else elapsed,
             configTag = state.configTag,
             availability = avail,
-            recordingStatus = RecordingStatus.COMPLETE,
+            recordingStatus = if (missing.isNotEmpty() || avail == TelemetryAvailability.PARTIAL) {
+                RecordingStatus.PARTIAL
+            } else {
+                RecordingStatus.COMPLETE
+            },
             missingFields = missing,
             numericValues = nums,
             enumValues = enums,
@@ -519,7 +523,11 @@ class HarvesterCoordinator(
                                     barElapsedRatio = if (verifiedClosed) 1.0 else elapsedRatio,
                                     configTag = state.configTag,
                                     availability = avail,
-                                    recordingStatus = RecordingStatus.COMPLETE,
+                                    recordingStatus = if (missing.isNotEmpty() || avail == TelemetryAvailability.PARTIAL) {
+                                        RecordingStatus.PARTIAL
+                                    } else {
+                                        RecordingStatus.COMPLETE
+                                    },
                                     missingFields = missing,
                                     numericValues = nums,
                                     enumValues = enums,
@@ -602,7 +610,11 @@ class HarvesterCoordinator(
                                     barElapsedRatio = if (verifiedClosed) 1.0 else elapsedRatio,
                                     configTag = state.configTag,
                                     availability = avail,
-                                    recordingStatus = if (targetPost > 0) RecordingStatus.COLLECTING_POST else RecordingStatus.COMPLETE,
+                                    recordingStatus = when {
+                                        targetPost > 0 -> RecordingStatus.COLLECTING_POST
+                                        missing.isNotEmpty() || avail == TelemetryAvailability.PARTIAL -> RecordingStatus.PARTIAL
+                                        else -> RecordingStatus.COMPLETE
+                                    },
                                     missingFields = missing,
                                     numericValues = nums,
                                     enumValues = enums,

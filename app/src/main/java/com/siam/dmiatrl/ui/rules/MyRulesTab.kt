@@ -1,6 +1,7 @@
 package com.siam.dmiatrl.ui.rules
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,9 +18,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -30,21 +31,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.siam.dmiatrl.rule.ResearchRule
 import com.siam.dmiatrl.rule.RuleDirection
 import com.siam.dmiatrl.rule.RuleRevisionSnapshot
 import com.siam.dmiatrl.rule.RuleSkipSnapshot
 import com.siam.dmiatrl.rule.SavedRuleRecord
-import com.siam.dmiatrl.ui.theme.BearRed
-import com.siam.dmiatrl.ui.theme.BullGreen
-import com.siam.dmiatrl.ui.theme.WarnAmber
-import com.siam.dmiatrl.ui.utils.FormatUtils
 
 /**
- * Saved Rules manager displaying Draft / Enabled / Disabled state, direction & scope,
- * associated recorded event counts, Edit/Duplicate/Delete, and immutable Revision History.
+ * Dark trading terminal **Rules** tab matching PerpRadarScanner's visual system.
  */
 @Composable
 fun MyRulesTab(
@@ -72,23 +70,26 @@ fun MyRulesTab(
         Column(
             modifier = modifier
                 .fillMaxSize()
+                .background(TerminalPalette.SheetBg)
                 .padding(24.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = "No saved rules yet",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface
+                text = "NO SAVED RULES",
+                color = TerminalPalette.TextPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.6.sp
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Create a rule using Visual sliders, strict JSON, or Historical telemetry selection.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                text = "Create a rule using Visual Builder, strict JSON, or Seed from History.",
+                color = TerminalPalette.Muted,
+                fontSize = 12.sp
             )
             Spacer(modifier = Modifier.height(12.dp))
-            OutlinedButton(onClick = onOpenCreate) { Text("Create Rule") }
+            TerminalPrimaryButton(text = "+ Create Rule", onClick = onOpenCreate)
         }
         return
     }
@@ -96,86 +97,94 @@ fun MyRulesTab(
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
+            .background(TerminalPalette.SheetBg)
             .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         items(rules, key = { it.id }) { rec ->
             val r = rec.rule
             val statusLabel = r?.statusLabel ?: "Malformed"
             val statusColor = when (statusLabel) {
-                "Enabled" -> BullGreen
-                "Draft" -> WarnAmber
-                "Malformed" -> BearRed
-                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                "Enabled" -> TerminalPalette.Green
+                "Draft" -> TerminalPalette.Amber
+                "Malformed" -> TerminalPalette.Coral
+                else -> TerminalPalette.Muted
             }
             val dirColor = when (r?.direction) {
-                RuleDirection.BULLISH -> BullGreen
-                RuleDirection.BEARISH -> BearRed
-                else -> MaterialTheme.colorScheme.primary
+                RuleDirection.BULLISH -> TerminalPalette.Green
+                RuleDirection.BEARISH -> TerminalPalette.Coral
+                else -> TerminalPalette.Blue
             }
             val evCount = eventCountsByRuleId[rec.id] ?: 0
 
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                color = TerminalPalette.CardBg,
+                border = BorderStroke(1.dp, if (rec.enabled && r != null) TerminalPalette.Green.copy(alpha = 0.45f) else TerminalPalette.Border),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    modifier = Modifier.padding(11.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = rec.name,
+                                    color = TerminalPalette.TextPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                TerminalPill("v${rec.revision}", TerminalPalette.Cyan)
+                            }
                             Text(
-                                text = rec.name,
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "rev ${rec.revision} · ${r?.symbolScope ?: "All"} · ${r?.timeframeScope?.label ?: "All TFs"} · ${r?.activeConditionCount ?: 0} cond · $evCount recorded",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = "${r?.symbolScope ?: "ALL"} · ${r?.timeframeScope?.label ?: "ALL TFs"} · ${r?.activeConditionCount ?: 0} cond · $evCount events · ${r?.trackOutcomeMinutes ?: 60}m",
+                                style = TerminalNumStyle.copy(color = TerminalPalette.TextSecondary, fontSize = 11.sp)
                             )
                         }
-                        if (r != null) {
-                            Switch(
-                                checked = rec.enabled,
-                                onCheckedChange = { onToggleEnabled(rec.id, it) }
+                        Switch(
+                            checked = rec.enabled && r != null,
+                            onCheckedChange = { if (r != null) onToggleEnabled(rec.id, it) },
+                            enabled = r != null,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = TerminalPalette.Green,
+                                uncheckedThumbColor = TerminalPalette.TextSecondary,
+                                uncheckedTrackColor = TerminalPalette.InnerBg,
+                                uncheckedBorderColor = TerminalPalette.Border
                             )
-                        } else {
-                            // Hard-block enabling malformed rules.
-                            Switch(
-                                checked = false,
-                                onCheckedChange = {},
-                                enabled = false
-                            )
-                        }
+                        )
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        BadgePill(statusLabel, statusColor)
-                        if (r != null) BadgePill(r.direction.label, dirColor)
+                        TerminalPill(statusLabel.uppercase(), statusColor)
+                        if (r != null) TerminalPill(r.direction.label, dirColor)
+                        if (evCount > 0) TerminalPill("$evCount HIT", TerminalPalette.Cyan)
                     }
 
                     val skipSnap = skipSnapshots[rec.id]
                     if (skipSnap != null && skipSnap.totalSkips > 0L) {
                         Text(
                             text = "Skips: ${skipSnap.compactSummary()}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = WarnAmber
+                            color = TerminalPalette.Amber,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium
                         )
                     }
 
                     if (rec.parseError != null) {
                         Text(
                             text = "Blocked (malformed): ${rec.parseError}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = BearRed
+                            color = TerminalPalette.Coral,
+                            fontSize = 10.sp
                         )
                     }
 
@@ -184,20 +193,12 @@ fun MyRulesTab(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         if (r != null) {
-                            OutlinedButton(onClick = { onEditRule(r) }) {
-                                Text("Edit", style = MaterialTheme.typography.labelSmall)
-                            }
-                            OutlinedButton(onClick = { onDuplicateRule(rec.id) }) {
-                                Text("Copy", style = MaterialTheme.typography.labelSmall)
-                            }
-                            OutlinedButton(onClick = { inspectingRevisionsFor = rec }) {
-                                Text("Revisions", style = MaterialTheme.typography.labelSmall)
-                            }
+                            TerminalActionButton("Edit", accent = TerminalPalette.TextPrimary, onClick = { onEditRule(r) })
+                            TerminalActionButton("Copy", onClick = { onDuplicateRule(rec.id) })
+                            TerminalActionButton("Revisions", accent = TerminalPalette.Cyan, onClick = { inspectingRevisionsFor = rec })
                         }
                         Spacer(modifier = Modifier.weight(1f))
-                        TextButton(onClick = { pendingDelete = rec }) {
-                            Text("Delete", color = BearRed, style = MaterialTheme.typography.labelSmall)
-                        }
+                        TerminalActionButton("Delete", accent = TerminalPalette.Coral, onClick = { pendingDelete = rec })
                     }
                 }
             }
@@ -207,17 +208,18 @@ fun MyRulesTab(
     val del = pendingDelete
     if (del != null) {
         AlertDialog(
+            containerColor = TerminalPalette.CardBg,
             onDismissRequest = { pendingDelete = null },
-            title = { Text("Delete Rule?") },
-            text = { Text("Delete '${del.name}' from active rules? Previously recorded events retain their immutable revision snapshots.") },
+            title = { Text("Delete Rule?", color = TerminalPalette.TextPrimary) },
+            text = { Text("Delete '${del.name}' from active rules? Past events and outcomes keep their immutable revision snapshots.", color = TerminalPalette.TextSecondary) },
             confirmButton = {
                 TextButton(onClick = {
                     onDeleteRule(del.id)
                     pendingDelete = null
-                }) { Text("Delete", color = BearRed) }
+                }) { Text("Delete", color = TerminalPalette.Coral) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) { Text("Cancel") }
+                TextButton(onClick = { pendingDelete = null }) { Text("Cancel", color = TerminalPalette.TextSecondary) }
             }
         )
     }
@@ -225,11 +227,12 @@ fun MyRulesTab(
     val revTarget = inspectingRevisionsFor
     if (revTarget != null) {
         AlertDialog(
+            containerColor = TerminalPalette.CardBg,
             onDismissRequest = { inspectingRevisionsFor = null },
-            title = { Text("Immutable Revisions · ${revTarget.name}") },
+            title = { Text("Immutable Revisions · ${revTarget.name}", color = TerminalPalette.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold) },
             text = {
                 if (revisions.isEmpty()) {
-                    Text("No archived revisions recorded yet.")
+                    Text("No archived revisions recorded yet.", color = TerminalPalette.TextSecondary)
                 } else {
                     LazyColumn(
                         modifier = Modifier
@@ -238,55 +241,41 @@ fun MyRulesTab(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(revisions, key = { "${it.ruleId}-${it.revision}" }) { snap ->
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = "rev ${snap.revision}",
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
+                                    TerminalPill("v${snap.revision}", TerminalPalette.Cyan)
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = FormatUtils.formatTimestampUtc(snap.savedAtMs),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        text = formatTerminalTs(snap.savedAtMs),
+                                        style = TerminalNumStyle.copy(color = TerminalPalette.Muted, fontSize = 10.sp)
                                     )
                                 }
                                 Text(
-                                    text = "${snap.rule.direction.label} · ${snap.rule.activeConditionCount} active condition(s) · cooldown ${snap.rule.cooldownScans}",
-                                    style = MaterialTheme.typography.bodySmall
+                                    text = "${snap.rule.direction.label} · ${snap.rule.activeConditionCount} cond · cooldown ${snap.rule.cooldownScans} · ${snap.rule.trackOutcomeMinutes}m",
+                                    color = TerminalPalette.TextPrimary,
+                                    fontSize = 11.sp
                                 )
                                 snap.rule.groups.flatMap { it.conditions }.take(5).forEach { c ->
                                     Text(
                                         text = "  • ${c.fieldId} ${c.operator.symbol} ${c.numericValue ?: c.enumValue ?: c.booleanValue ?: "${c.minValue}..${c.maxValue}"}",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = TerminalPalette.TextSecondary
                                     )
                                 }
                             }
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                            HorizontalDivider(color = TerminalPalette.BorderSubtle)
                         }
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { inspectingRevisionsFor = null }) { Text("Close") }
+                TextButton(onClick = { inspectingRevisionsFor = null }) { Text("Close", color = TerminalPalette.Cyan) }
             }
         )
     }
 }
 
 @Composable
-internal fun BadgePill(text: String, color: androidx.compose.ui.graphics.Color) {
-    Surface(
-        color = color.copy(alpha = 0.14f),
-        shape = RoundedCornerShape(4.dp)
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-            color = color,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-        )
-    }
+internal fun BadgePill(text: String, color: Color) {
+    TerminalPill(text = text, accent = color)
 }

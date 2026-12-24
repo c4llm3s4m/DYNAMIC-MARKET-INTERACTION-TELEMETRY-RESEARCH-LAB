@@ -326,12 +326,17 @@ class RuleHardeningMatrixTest {
     // 8. TrajectoryFormatter rounds B/S to exact 100.0% sum & keeps v4 columns present.
     @Test
     fun trajectoryFormatterRoundsBuySellToExactHundredPercentAndV4ColumnsPresent() {
-        assertEquals("50.0/50.0%", TrajectoryFormatter.formatBuySellPair(0.0))
-        assertEquals("100.0/0.0%", TrajectoryFormatter.formatBuySellPair(150.0))
-        assertEquals("-- / --", TrajectoryFormatter.formatBuySellPair(Double.NaN))
+        assertEquals("50.0%B / 50.0%S", TrajectoryFormatter.formatBuySellPair(0.0))
+        assertEquals("100.0%B / 0.0%S", TrajectoryFormatter.formatBuySellPair(150.0))
+        assertEquals("--", TrajectoryFormatter.formatBuySellPair(Double.NaN))
+        // Adaptive micro-cap price precision
+        assertEquals("$0.008918", TrajectoryFormatter.formatPrice(0.008918))
+        assertEquals("$90,000.00", TrajectoryFormatter.formatPrice(90_000.0))
         // Check tenths sum to exactly 100.0%
-        val pair = TrajectoryFormatter.formatBuySellPair(13.37).removeSuffix("%").split("/")
-        assertEquals(100.0, pair[0].toDouble() + pair[1].toDouble(), 1e-9)
+        val parts = TrajectoryFormatter.formatBuySellPair(13.37).split(" / ")
+        val buy = parts[0].removeSuffix("%B").toDouble()
+        val sell = parts[1].removeSuffix("%S").toDouble()
+        assertEquals(100.0, buy + sell, 1e-9)
 
         val ev = RecordedTelemetryEvent(
             eventId = "ev-1",

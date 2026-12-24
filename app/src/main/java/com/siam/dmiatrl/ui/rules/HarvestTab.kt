@@ -1,6 +1,7 @@
 package com.siam.dmiatrl.ui.rules
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,11 +15,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -31,9 +30,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.siam.dmiatrl.data.model.Timeframe
 import com.siam.dmiatrl.harvester.HarvestSessionConfig
 import com.siam.dmiatrl.harvester.HarvestSessionMode
@@ -43,18 +44,10 @@ import com.siam.dmiatrl.harvester.HarvesterStorageStats
 import com.siam.dmiatrl.rule.ResearchRule
 import com.siam.dmiatrl.rule.RuleSkipSnapshot
 import com.siam.dmiatrl.rule.SavedRuleRecord
-import com.siam.dmiatrl.ui.theme.BearRed
-import com.siam.dmiatrl.ui.theme.BullGreen
-import com.siam.dmiatrl.ui.theme.TabularNumStyle
-import com.siam.dmiatrl.ui.theme.WarnAmber
-import com.siam.dmiatrl.ui.utils.FormatUtils
 import java.util.Locale
 
 /**
- * User-controlled Harvester console supporting:
- * - **Capture Now** (explicit single snapshot of available native telemetry, zero RAVV)
- * - **Capture When** (rule-triggered bounded recording with pre/post trajectories)
- * - **Independent Harvest** (isolated background native telemetry capture)
+ * Dark trading terminal **ML Harvest** tab matching PerpRadarScanner's visual system.
  */
 @Composable
 fun HarvestTab(
@@ -82,22 +75,22 @@ fun HarvestTab(
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
+            .background(TerminalPalette.SheetBg)
             .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         item {
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = WarnAmber.copy(alpha = 0.12f),
-                border = BorderStroke(1.dp, WarnAmber.copy(alpha = 0.45f)),
+                color = TerminalPalette.Amber.copy(alpha = 0.08f),
+                border = BorderStroke(1.dp, TerminalPalette.Amber.copy(alpha = 0.35f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "Process-lifetime scope: Capture When and Independent Harvest run while DMIATRL is alive. " +
-                        "If Android kills the process, active sessions are marked INTERRUPTED on next startup. " +
-                        "Only verified Card 1–9 telemetry (scanner.*) is recorded — chart indicators (RAVV/TSI/RIT) and synthetic CSV rows are excluded.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    text = "Process-lifetime scope: sessions run while DMIATRL is alive (marked INTERRUPTED if killed). " +
+                        "Only Card 1–9 telemetry (scanner.*) is recorded — chart indicators (RAVV/TSI/RIT) are excluded.",
+                    color = TerminalPalette.TextSecondary,
+                    fontSize = 11.sp,
                     modifier = Modifier.padding(10.dp)
                 )
             }
@@ -107,14 +100,15 @@ fun HarvestTab(
             item {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = BearRed.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, BearRed.copy(alpha = 0.55f)),
+                    color = TerminalPalette.Coral.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, TerminalPalette.Coral.copy(alpha = 0.5f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
                         text = diskLowWarning,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = BearRed,
+                        color = TerminalPalette.Coral,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(10.dp)
                     )
                 }
@@ -125,13 +119,14 @@ fun HarvestTab(
             item {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
+                    color = TerminalPalette.Cyan.copy(alpha = 0.10f),
+                    border = BorderStroke(1.dp, TerminalPalette.Cyan.copy(alpha = 0.35f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
                         text = lastNotice,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = TerminalPalette.Cyan,
+                        fontSize = 11.sp,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
@@ -142,79 +137,66 @@ fun HarvestTab(
             // Controls Card
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                color = TerminalPalette.CardBg,
+                border = BorderStroke(1.dp, TerminalPalette.Border),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Controls · $currentSymbol ${currentTimeframe.label}",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = onCaptureNow,
+                Column(modifier = Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("CONTROLS", color = TerminalPalette.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp)
+                        TerminalPill("$currentSymbol · ${currentTimeframe.label}", TerminalPalette.Blue)
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TerminalPrimaryButton(
+                            text = "Capture Now",
                             enabled = hasLiveTelemetry,
+                            onClick = onCaptureNow,
                             modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Capture Now", style = MaterialTheme.typography.labelSmall)
-                        }
-                        OutlinedButton(
+                        )
+                        TerminalActionButton(
+                            text = "Capture When",
+                            accent = TerminalPalette.Cyan,
                             onClick = { showCaptureWhenDialog = true },
                             modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Capture When", style = MaterialTheme.typography.labelSmall)
-                        }
+                        )
                     }
-                    OutlinedButton(
+                    TerminalActionButton(
+                        text = "Start Independent Harvest (Isolated Table)",
+                        accent = TerminalPalette.Green,
                         onClick = { showIndependentDialog = true },
                         modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Start Independent Harvest (Isolated Table)", style = MaterialTheme.typography.labelSmall)
-                    }
+                    )
                 }
             }
         }
 
         item {
-            // Storage & Exports Card
+            // Storage KPI Card
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                color = TerminalPalette.CardBg,
+                border = BorderStroke(1.dp, TerminalPalette.Border),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Harvester Storage (Isolated from Scanner CSV)",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                        text = "HARVESTER STORAGE · ISOLATED FROM SCANNER CSV",
+                        color = TerminalPalette.Muted,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.4.sp
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        StatMini("Rule / Manual", "${storageStats.ruleEventCount}")
-                        StatMini("Independent", "${storageStats.independentObsCount}")
-                        StatMini("Sessions", "${storageStats.sessionCount}")
-                        StatMini("DB Size", formatBytes(storageStats.dbSizeBytes))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        StatMini("RULE/NOW", "${storageStats.ruleEventCount}", TerminalPalette.Cyan)
+                        StatMini("INDEP", "${storageStats.independentObsCount}", TerminalPalette.Green)
+                        StatMini("SESSIONS", "${storageStats.sessionCount}")
+                        StatMini("DB SIZE", formatBytes(storageStats.dbSizeBytes), TerminalPalette.Amber)
                     }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        OutlinedButton(onClick = onExportCsv, modifier = Modifier.weight(1f)) {
-                            Text("Export CSV", style = MaterialTheme.typography.labelSmall)
-                        }
-                        OutlinedButton(onClick = onExportJson, modifier = Modifier.weight(1f)) {
-                            Text("Export JSON", style = MaterialTheme.typography.labelSmall)
-                        }
-                        TextButton(onClick = { onPruneIndependent(30) }) {
-                            Text("Prune >30d", style = MaterialTheme.typography.labelSmall)
-                        }
+                    HorizontalDivider(color = TerminalPalette.BorderSubtle)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TerminalActionButton("Export CSV", accent = TerminalPalette.TextPrimary, onClick = onExportCsv, modifier = Modifier.weight(1f))
+                        TerminalActionButton("Export JSON", accent = TerminalPalette.TextPrimary, onClick = onExportJson, modifier = Modifier.weight(1f))
+                        TerminalActionButton("Prune >30d", accent = TerminalPalette.Coral, onClick = { onPruneIndependent(30) })
                     }
                 }
             }
@@ -222,9 +204,11 @@ fun HarvestTab(
 
         item {
             Text(
-                text = "Sessions (${sessions.size})",
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                text = "SESSIONS (${sessions.size})",
+                color = TerminalPalette.Muted,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.5.sp,
                 modifier = Modifier.padding(top = 4.dp)
             )
         }
@@ -233,28 +217,25 @@ fun HarvestTab(
             item {
                 Text(
                     text = "No monitoring sessions started yet. Use Capture When or Independent Harvest above.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = TerminalPalette.Muted,
+                    fontSize = 12.sp
                 )
             }
         } else {
             items(sessions, key = { it.sessionId }) { s ->
                 val statusColor = when (s.status) {
-                    HarvestSessionStatus.RUNNING -> BullGreen
-                    HarvestSessionStatus.INTERRUPTED -> WarnAmber
-                    HarvestSessionStatus.STOPPED -> MaterialTheme.colorScheme.onSurfaceVariant
-                    HarvestSessionStatus.COMPLETED -> MaterialTheme.colorScheme.primary
+                    HarvestSessionStatus.RUNNING -> TerminalPalette.Green
+                    HarvestSessionStatus.INTERRUPTED -> TerminalPalette.Amber
+                    HarvestSessionStatus.STOPPED -> TerminalPalette.Muted
+                    HarvestSessionStatus.COMPLETED -> TerminalPalette.Blue
                 }
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    color = TerminalPalette.CardBg,
+                    border = BorderStroke(1.dp, if (s.status == HarvestSessionStatus.RUNNING) TerminalPalette.Green.copy(alpha = 0.45f) else TerminalPalette.Border),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
+                    Column(modifier = Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -263,47 +244,42 @@ fun HarvestTab(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = if (s.mode == HarvestSessionMode.CAPTURE_WHEN) {
-                                        "Capture When · ${s.ruleName ?: s.ruleId ?: "Rule"} (rev ${s.ruleRevision ?: "?"})"
+                                        "${s.ruleName ?: s.ruleId ?: "Rule"} v${s.ruleRevision ?: "?"}"
                                     } else {
                                         "Independent Harvest"
                                     },
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                                    color = TerminalPalette.TextPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "${s.symbols.joinToString(", ").ifEmpty { "All" }} · ${s.timeframes.joinToString(", ") { it.label }.ifEmpty { "All TFs" }}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    text = "${s.symbols.joinToString(", ").ifEmpty { "ALL" }} · ${s.timeframes.joinToString(", ") { it.label }.ifEmpty { "ALL TFs" }}",
+                                    color = TerminalPalette.TextSecondary,
+                                    fontSize = 11.sp
                                 )
                             }
-                            BadgePill(s.status.label, statusColor)
+                            TerminalPill(s.status.label, statusColor)
                         }
                         Text(
-                            text = "Recorded: ${s.recordedCount} · Pre/Post: ${s.config.preTriggerPoints}/${s.config.postTriggerPoints} · Interval: ${s.config.samplingIntervalMs / 1000L}s · Started ${FormatUtils.formatTimestampUtc(s.startedAtMs)}",
-                            style = MaterialTheme.typography.labelSmall.merge(TabularNumStyle),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = "Recorded ${s.recordedCount} · Pre/Post ${s.config.preTriggerPoints}/${s.config.postTriggerPoints} · ${s.config.samplingIntervalMs / 1000L}s · ${formatTerminalTs(s.startedAtMs)}",
+                            style = TerminalNumStyle.copy(color = TerminalPalette.Muted, fontSize = 10.sp)
                         )
                         if (s.mode == HarvestSessionMode.CAPTURE_WHEN && s.ruleId != null) {
                             val skipSnap = skipSnapshots[s.ruleId]
                             if (skipSnap != null && skipSnap.totalSkips > 0L) {
                                 Text(
                                     text = "Skips: ${skipSnap.compactSummary()}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = WarnAmber
+                                    color = TerminalPalette.Amber,
+                                    fontSize = 10.sp
                                 )
                             }
                         }
                         if (s.interruptedReason != null) {
-                            Text(
-                                text = s.interruptedReason,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = WarnAmber
-                            )
+                            Text(text = s.interruptedReason, color = TerminalPalette.Amber, fontSize = 10.sp)
                         }
                         if (s.status == HarvestSessionStatus.RUNNING) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                TextButton(onClick = { onStopSession(s.sessionId) }) {
-                                    Text("Stop Session", color = BearRed)
-                                }
+                                TerminalActionButton("Stop Session", accent = TerminalPalette.Coral, onClick = { onStopSession(s.sessionId) })
                             }
                         }
                     }
@@ -355,20 +331,21 @@ private fun CaptureWhenDialog(
     var cooldownInput by remember { mutableStateOf("3") }
 
     AlertDialog(
+        containerColor = TerminalPalette.CardBg,
         onDismissRequest = onDismiss,
-        title = { Text("Start Capture When") },
+        title = { Text("Start Capture When", color = TerminalPalette.TextPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (validRules.isEmpty()) {
-                    Text("No saved rules with active conditions yet. Create and save a rule first.")
+                    Text("No saved rules with active conditions yet. Create and save a rule first.", color = TerminalPalette.TextSecondary)
                 } else {
                     OutlinedButton(onClick = { ruleMenuOpen = true }, modifier = Modifier.fillMaxWidth()) {
-                        Text(selectedRule?.let { "${it.name} (rev ${it.revision})" } ?: "Select rule")
+                        Text(selectedRule?.let { "${it.name} (v${it.revision})" } ?: "Select rule", color = TerminalPalette.Cyan)
                     }
                     DropdownMenu(expanded = ruleMenuOpen, onDismissRequest = { ruleMenuOpen = false }) {
                         validRules.forEach { r ->
                             DropdownMenuItem(
-                                text = { Text("${r.name} · ${r.direction.label} (rev ${r.revision})") },
+                                text = { Text("${r.name} · ${r.direction.label} (v${r.revision})") },
                                 onClick = {
                                     selectedRule = r
                                     cooldownInput = r.cooldownScans.toString()
@@ -385,36 +362,11 @@ private fun CaptureWhenDialog(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = preInput,
-                            onValueChange = { preInput = it },
-                            label = { Text("Pre pts") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedTextField(
-                            value = postInput,
-                            onValueChange = { postInput = it },
-                            label = { Text("Post pts") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedTextField(
-                            value = cooldownInput,
-                            onValueChange = { cooldownInput = it },
-                            label = { Text("Cooldown") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
+                        OutlinedTextField(value = preInput, onValueChange = { preInput = it }, label = { Text("Pre") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = postInput, onValueChange = { postInput = it }, label = { Text("Post") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = cooldownInput, onValueChange = { cooldownInput = it }, label = { Text("CD") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
                     }
-                    Text(
-                        text = "Timeframe: ${defaultTimeframe.label} · Limits bounded (0–30 pts).",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Text("Timeframe: ${defaultTimeframe.label} · Limits bounded (0–30 pts).", color = TerminalPalette.Muted, fontSize = 11.sp)
                 }
             }
         },
@@ -428,11 +380,11 @@ private fun CaptureWhenDialog(
                         cooldownScans = cooldownInput.toIntOrNull() ?: 3
                     ).bounded()
                     onStart(selectedRule!!, syms, listOf(defaultTimeframe), cfg)
-                }) { Text("Start") }
+                }) { Text("Start", color = TerminalPalette.Green) }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) { Text("Cancel", color = TerminalPalette.TextSecondary) }
         }
     )
 }
@@ -449,39 +401,16 @@ private fun IndependentHarvestDialog(
     var retentionInput by remember { mutableStateOf("30") }
 
     AlertDialog(
+        containerColor = TerminalPalette.CardBg,
         onDismissRequest = onDismiss,
-        title = { Text("Start Independent Harvest") },
+        title = { Text("Start Independent Harvest", color = TerminalPalette.TextPrimary) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Records ordinary market observations separately from rule triggers and Scanner imports.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedTextField(
-                    value = symbolInput,
-                    onValueChange = { symbolInput = it },
-                    label = { Text("Symbols (comma-separated)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Text("Records ordinary market observations separately from rule triggers and Scanner imports.", color = TerminalPalette.TextSecondary, fontSize = 12.sp)
+                OutlinedTextField(value = symbolInput, onValueChange = { symbolInput = it }, label = { Text("Symbols (comma-separated)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = intervalSecInput,
-                        onValueChange = { intervalSecInput = it },
-                        label = { Text("Interval (sec, min 5)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = retentionInput,
-                        onValueChange = { retentionInput = it },
-                        label = { Text("Retention (days)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
+                    OutlinedTextField(value = intervalSecInput, onValueChange = { intervalSecInput = it }, label = { Text("Interval s (≥5)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = retentionInput, onValueChange = { retentionInput = it }, label = { Text("Retention d") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.weight(1f))
                 }
             }
         },
@@ -493,20 +422,20 @@ private fun IndependentHarvestDialog(
                     retentionDays = retentionInput.toIntOrNull() ?: 30
                 ).bounded()
                 onStart(syms, listOf(defaultTimeframe), cfg)
-            }) { Text("Start") }
+            }) { Text("Start", color = TerminalPalette.Green) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) { Text("Cancel", color = TerminalPalette.TextSecondary) }
         }
     )
 }
 
 @Composable
-private fun StatMini(label: String, value: String) {
+private fun StatMini(label: String, value: String, color: Color = TerminalPalette.TextPrimary) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(label, color = TerminalPalette.Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.4.sp)
         Spacer(modifier = Modifier.height(2.dp))
-        Text(value, style = MaterialTheme.typography.labelLarge.merge(TabularNumStyle).copy(fontWeight = FontWeight.Bold))
+        Text(value, style = TerminalNumStyle.copy(color = color, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold))
     }
 }
 

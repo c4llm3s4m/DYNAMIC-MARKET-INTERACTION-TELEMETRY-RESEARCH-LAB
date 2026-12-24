@@ -504,12 +504,18 @@ object FullTelemetryEvaluator {
             WarningFlag.LONG_TRAP !in flags &&
             ((s in 50..55 && t >= 52) || (s > 55 && t in 48..54) || (s > 55 && t >= 55 && c in 40..44))
 
+        val resolvedLivePx = when {
+            livePrice.isFinite() && livePrice > 0.0 -> livePrice
+            candles.lastOrNull()?.close?.let { it.isFinite() && it > 0.0 } == true -> candles.last().close
+            else -> 0.0
+        }
         return FullTelemetryState(
             symbol = symbol.trim().uppercase(),
             timeframe = timeframe,
             barOpenTimeMs = candles.lastOrNull()?.openTimeMs ?: 0L,
             capturedAtMs = capturedAtMs,
             configTag = config.tag(),
+            livePrice = resolvedLivePx,
             card12 = card12,
             card3 = card3,
             card45 = card45,

@@ -1,5 +1,10 @@
 package com.siam.dmiatrl.ui.rules
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,24 +14,17 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -36,8 +34,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.siam.dmiatrl.data.model.Timeframe
@@ -56,15 +58,9 @@ import com.siam.dmiatrl.telemetry.SavedChartSnapshot
 import com.siam.dmiatrl.telemetry.TelemetryImportProgress
 import com.siam.dmiatrl.telemetry.TelemetryImportSummary
 import com.siam.dmiatrl.telemetry.TelemetrySnapshot
-import com.siam.dmiatrl.ui.theme.BearRed
-import com.siam.dmiatrl.ui.theme.BullGreen
 
 /**
- * Matches PerpRadarScanner's **Rules & Telemetry Harvester** 4-tab layout:
- * - **Rules** (saved rules + `+ Create Rule` opening the 3-mode creator: Visual | JSON | Seed from History)
- * - **Events** (live trigger feed)
- * - **Outcomes** (forward outcome tracker with 10-column trajectory timeline)
- * - **ML Harvest** (unconditional harvest controls, sessions, storage, pruning & export)
+ * PerpRadarScanner-parity dark trading terminal shell for **Rules & Telemetry Harvester**.
  */
 enum class RuleStudioTab(val label: String) {
     RULES("Rules"),
@@ -79,7 +75,6 @@ enum class CreateSubMode(val label: String) {
     HISTORY("Seed from History")
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RuleStudioSheet(
     initialTab: RuleStudioTab,
@@ -140,6 +135,7 @@ fun RuleStudioSheet(
     val eventCountsByRuleId = remember(ruleEvents) {
         ruleEvents.mapNotNull { it.ruleId }.groupingBy { it }.eachCount()
     }
+    val enabledCount = remember(rules) { rules.count { it.enabled && !it.isMalformed } }
 
     Dialog(
         onDismissRequest = { if (dirty && showCreator) confirmDiscard = true else onDismiss() },
@@ -147,86 +143,146 @@ fun RuleStudioSheet(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.96f)
-                .fillMaxHeight(0.92f),
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.background,
-            tonalElevation = 4.dp
+                .fillMaxWidth(0.97f)
+                .fillMaxHeight(0.93f),
+            shape = RoundedCornerShape(14.dp),
+            color = TerminalPalette.SheetBg,
+            border = BorderStroke(1.dp, TerminalPalette.Border)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Header
-                Row(
+                // Dark Terminal Header
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .background(TerminalPalette.PanelBg)
+                        .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column {
-                        Text(
-                            text = if (showCreator) "Create / Edit Rule" else "Rules & Telemetry Harvester",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                        )
-                        Text(
-                            text = "$currentSymbol · ${currentTimeframe.label} · ${rules.size} rule(s) · Cards 1–9 only",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (showCreator) "CREATE / EDIT RULE" else "RULES & TELEMETRY HARVESTER",
+                                color = TerminalPalette.TextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                letterSpacing = 0.8.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.padding(top = 4.dp))
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                TerminalPill("RULES $enabledCount/${rules.size}", TerminalPalette.Blue)
+                                TerminalPill("EVENTS ${ruleEvents.size}", TerminalPalette.Cyan)
+                                TerminalPill("OUTCOMES ${outcomes.size}", TerminalPalette.Green)
+                                TerminalPill("ML ${storageStats.independentObsCount}", TerminalPalette.Amber)
+                            }
+                        }
+                        IconButton(
+                            onClick = { if (dirty && showCreator) confirmDiscard = true else onDismiss() },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Close Rule Studio",
+                                tint = TerminalPalette.TextSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
-                    IconButton(onClick = { if (dirty && showCreator) confirmDiscard = true else onDismiss() }) {
-                        Icon(Icons.Default.Close, contentDescription = "Close Rule Studio")
-                    }
-                }
 
-                // 4 PerpRadarScanner-parity tabs
-                PrimaryTabRow(selectedTabIndex = activeTab.ordinal) {
-                    RuleStudioTab.entries.forEach { tab ->
-                        Tab(
-                            selected = activeTab == tab && !showCreator,
-                            onClick = {
-                                if (showCreator && dirty) {
-                                    confirmDiscard = true
-                                } else {
-                                    showCreator = false
-                                    activeTab = tab
-                                }
-                            },
-                            text = {
+                    // Compact Dark Pill Tabs (replaces stock Material underline TabRow)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(end = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        RuleStudioTab.entries.forEach { tab ->
+                            val selected = activeTab == tab && !showCreator
+                            val shape = RoundedCornerShape(8.dp)
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(shape)
+                                    .background(if (selected) TerminalPalette.Blue else TerminalPalette.InnerBg)
+                                    .border(
+                                        1.dp,
+                                        if (selected) TerminalPalette.Blue else TerminalPalette.Border,
+                                        shape
+                                    )
+                                    .clickable {
+                                        if (showCreator && dirty) {
+                                            confirmDiscard = true
+                                        } else {
+                                            showCreator = false
+                                            activeTab = tab
+                                        }
+                                    }
+                                    .padding(vertical = 7.dp, horizontal = 4.dp)
+                            ) {
                                 Text(
                                     text = tab.label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    maxLines = 1
+                                    color = if (selected) Color.White else TerminalPalette.TextSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                        )
+                        }
                     }
                 }
+                HorizontalDivider(color = TerminalPalette.Border)
 
-                Box(modifier = Modifier.weight(1f)) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .background(TerminalPalette.SheetBg)
+                ) {
                     if (showCreator && activeTab == RuleStudioTab.RULES) {
-                        // 3-Mode Rule Creator (Visual Builder | JSON Editor | Seed from History)
                         Column(modifier = Modifier.fillMaxSize()) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    .background(TerminalPalette.PanelBg)
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                IconButton(onClick = {
-                                    if (dirty) confirmDiscard = true else showCreator = false
-                                }) {
-                                    Icon(Icons.Default.ArrowBack, contentDescription = "Back to Rules")
-                                }
-                                CreateSubMode.entries.forEach { m ->
-                                    FilterChip(
-                                        selected = createMode == m,
-                                        onClick = { createMode = m },
-                                        label = { Text(m.label, style = MaterialTheme.typography.labelSmall) }
+                                IconButton(
+                                    onClick = { if (dirty) confirmDiscard = true else showCreator = false },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = "Back to Rules",
+                                        tint = TerminalPalette.TextSecondary,
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    CreateSubMode.entries.forEach { m ->
+                                        TerminalFilterPill(
+                                            text = m.label,
+                                            selected = createMode == m,
+                                            accent = TerminalPalette.Cyan,
+                                            onClick = { createMode = m }
+                                        )
+                                    }
+                                }
                             }
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                            HorizontalDivider(color = TerminalPalette.Border)
                             Box(modifier = Modifier.weight(1f)) {
                                 when (createMode) {
                                     CreateSubMode.VISUAL -> CreateVisualBuilderTab(
@@ -270,10 +326,11 @@ fun RuleStudioSheet(
                                 }
                             }
                             if (createMode != CreateSubMode.HISTORY) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                                HorizontalDivider(color = TerminalPalette.Border)
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .background(TerminalPalette.PanelBg)
                                         .padding(horizontal = 12.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
@@ -284,25 +341,25 @@ fun RuleStudioSheet(
                                         } else {
                                             "${validation.issues.size} error(s)"
                                         },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (validation.isValid) BullGreen else BearRed
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (validation.isValid) TerminalPalette.Green else TerminalPalette.Coral
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        OutlinedButton(onClick = {
-                                            if (dirty) confirmDiscard = true else showCreator = false
-                                        }) { Text("Cancel") }
-                                        Button(
+                                        TerminalActionButton(
+                                            text = "Cancel",
+                                            onClick = { if (dirty) confirmDiscard = true else showCreator = false }
+                                        )
+                                        TerminalPrimaryButton(
+                                            text = if (editingExistingId == draft.id) "Update Rule" else "Save Rule",
+                                            enabled = validation.isValid,
                                             onClick = {
                                                 val allowUpdate = editingExistingId != null && editingExistingId == draft.id
                                                 onSaveRule(draft, allowUpdate)
                                                 dirty = false
                                                 showCreator = false
-                                            },
-                                            enabled = validation.isValid
-                                        ) {
-                                            Spacer(modifier = Modifier.width(2.dp))
-                                            Text(if (editingExistingId == draft.id) "Update Rule" else "Save Rule")
-                                        }
+                                            }
+                                        )
                                     }
                                 }
                             }
@@ -314,11 +371,13 @@ fun RuleStudioSheet(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .background(TerminalPalette.PanelBg)
                                             .padding(horizontal = 12.dp, vertical = 8.dp),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Button(
+                                        TerminalPrimaryButton(
+                                            text = "+ Create Rule",
                                             onClick = {
                                                 draft = ResearchRule(
                                                     symbolScope = currentSymbol,
@@ -330,19 +389,17 @@ fun RuleStudioSheet(
                                                 showCreator = true
                                             },
                                             modifier = Modifier.weight(1f)
-                                        ) {
-                                            Icon(Icons.Default.Add, contentDescription = null)
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Create Rule")
-                                        }
-                                        OutlinedButton(onClick = {
-                                            createMode = CreateSubMode.HISTORY
-                                            showCreator = true
-                                        }) {
-                                            Text("History / Import", style = MaterialTheme.typography.labelSmall)
-                                        }
+                                        )
+                                        TerminalActionButton(
+                                            text = "History / Import",
+                                            accent = TerminalPalette.Cyan,
+                                            onClick = {
+                                                createMode = CreateSubMode.HISTORY
+                                                showCreator = true
+                                            }
+                                        )
                                     }
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                                    HorizontalDivider(color = TerminalPalette.BorderSubtle)
                                     MyRulesTab(
                                         rules = rules,
                                         eventCountsByRuleId = eventCountsByRuleId,
@@ -373,7 +430,11 @@ fun RuleStudioSheet(
                                 }
                             }
 
-                            RuleStudioTab.EVENTS -> EventsTab(events = ruleEvents)
+                            RuleStudioTab.EVENTS -> EventsTab(
+                                events = ruleEvents,
+                                onCopyCsv = onCopyOutcomesCsv,
+                                onShareCsv = onShareOutcomesCsv
+                            )
 
                             RuleStudioTab.OUTCOMES -> OutcomesTab(
                                 outcomes = outcomes,
@@ -411,18 +472,19 @@ fun RuleStudioSheet(
 
     if (confirmDiscard) {
         AlertDialog(
+            containerColor = TerminalPalette.CardBg,
             onDismissRequest = { confirmDiscard = false },
-            title = { Text("Discard Unsaved Changes?") },
-            text = { Text("Your edits to '${draft.name}' have not been saved.") },
+            title = { Text("Discard Unsaved Changes?", color = TerminalPalette.TextPrimary) },
+            text = { Text("Your edits to '${draft.name}' have not been saved.", color = TerminalPalette.TextSecondary) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDiscard = false
                     dirty = false
                     showCreator = false
-                }) { Text("Discard", color = BearRed) }
+                }) { Text("Discard", color = TerminalPalette.Coral) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmDiscard = false }) { Text("Keep Editing") }
+                TextButton(onClick = { confirmDiscard = false }) { Text("Keep Editing", color = TerminalPalette.TextSecondary) }
             }
         )
     }

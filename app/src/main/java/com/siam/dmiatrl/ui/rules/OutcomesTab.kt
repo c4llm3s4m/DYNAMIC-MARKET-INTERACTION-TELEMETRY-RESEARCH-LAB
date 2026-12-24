@@ -3,6 +3,7 @@ package com.siam.dmiatrl.ui.rules
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -14,20 +15,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,28 +40,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.siam.dmiatrl.harvester.FormattedOutcomeRow
 import com.siam.dmiatrl.harvester.OutcomeStatus
 import com.siam.dmiatrl.harvester.OutcomeSummaryStats
 import com.siam.dmiatrl.harvester.OutcomeTrajectoryFormatter
 import com.siam.dmiatrl.harvester.TrackedOutcome
+import com.siam.dmiatrl.harvester.TrajectoryFormatter
 import com.siam.dmiatrl.rule.RuleDirection
-import com.siam.dmiatrl.ui.theme.BearRed
-import com.siam.dmiatrl.ui.theme.BullGreen
-import com.siam.dmiatrl.ui.theme.TabularNumStyle
-import com.siam.dmiatrl.ui.theme.WarnAmber
 import java.util.Locale
 
 /**
- * Forward Outcome Tracker mirroring PerpRadarScanner's **Outcomes** tab:
- * - Summary card (`TRACKED`, `PENDING`, `RESOLVED`, `WIN RATE`, `AVG EDGE`) + CSV/Trajectory actions
- * - Status chips (`All`, `Resolved`, `Pending`, `Interrupted`) + symbol search
- * - Expandable cards with `Entry -> Exit`, `WINDOW t-pre..t+post`, `PRE`, `POST`, `MFE`, `MAE`,
- *   `Timeline | Raw Scores` toggle, and **10-column Trajectory Timeline** with `3.dp` left `t0` accent
- *   bar via `.clip(...)` + `.drawBehind` (NO `IntrinsicSize.Min`!).
+ * Dark trading terminal **Outcomes** tracker matching PerpRadarScanner.
  */
 @Composable
 fun OutcomesTab(
@@ -91,73 +84,69 @@ fun OutcomesTab(
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
+            .background(TerminalPalette.SheetBg)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         item {
-            // Summary Card
+            // Terminal KPI Summary Card
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                color = TerminalPalette.CardBg,
+                border = BorderStroke(1.dp, TerminalPalette.Border),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        OutcomeStat("TRACKED", "${summary.trackedCount}")
-                        OutcomeStat("PENDING", "${summary.pendingCount}", WarnAmber)
-                        OutcomeStat("RESOLVED", "${summary.resolvedCount}", BullGreen)
-                        OutcomeStat(
+                        OutcomeKpi("TRACKED", "${summary.trackedCount}")
+                        OutcomeKpi("PENDING", "${summary.pendingCount}", TerminalPalette.Amber)
+                        OutcomeKpi("RESOLVED", "${summary.resolvedCount}", TerminalPalette.Green)
+                        OutcomeKpi(
                             "WIN RATE",
                             summary.winRatePct?.let { String.format(Locale.US, "%.1f%%", it) } ?: "--",
-                            summary.winRatePct?.let { if (it >= 50.0) BullGreen else BearRed }
-                                ?: MaterialTheme.colorScheme.onSurface
+                            summary.winRatePct?.let { if (it >= 50.0) TerminalPalette.Green else TerminalPalette.Coral }
+                                ?: TerminalPalette.Muted
                         )
-                        OutcomeStat(
+                        OutcomeKpi(
                             "AVG EDGE",
                             summary.avgEdgePct?.let { String.format(Locale.US, "%+.2f%%", it) } ?: "--",
-                            summary.avgEdgePct?.let { if (it >= 0.0) BullGreen else BearRed }
-                                ?: MaterialTheme.colorScheme.onSurface
+                            summary.avgEdgePct?.let { if (it >= 0.0) TerminalPalette.Green else TerminalPalette.Coral }
+                                ?: TerminalPalette.Muted
                         )
                     }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                    HorizontalDivider(color = TerminalPalette.BorderSubtle)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        OutlinedButton(onClick = { onCopyCsv(OutcomeTrajectoryFormatter.buildCsv(filtered)) }) {
-                            Text("Copy CSV", style = MaterialTheme.typography.labelSmall)
-                        }
-                        OutlinedButton(onClick = { onShareCsv(OutcomeTrajectoryFormatter.buildCsv(filtered)) }) {
-                            Text("Share CSV", style = MaterialTheme.typography.labelSmall)
-                        }
-                        OutlinedButton(onClick = onSaveTrajectories) {
-                            Text("Save Trajectories", style = MaterialTheme.typography.labelSmall)
-                        }
-                        TextButton(
-                            onClick = { confirmClear = true },
-                            enabled = summary.resolvedCount + summary.interruptedCount > 0
-                        ) {
-                            Text("Clear Resolved", color = BearRed, style = MaterialTheme.typography.labelSmall)
-                        }
+                        TerminalActionButton("Copy CSV", accent = TerminalPalette.TextPrimary, onClick = {
+                            onCopyCsv(OutcomeTrajectoryFormatter.buildCsv(filtered))
+                        })
+                        TerminalActionButton("Share CSV", accent = TerminalPalette.TextPrimary, onClick = {
+                            onShareCsv(OutcomeTrajectoryFormatter.buildCsv(filtered))
+                        })
+                        TerminalActionButton("Save Trajectories", accent = TerminalPalette.Cyan, onClick = onSaveTrajectories)
+                        TerminalActionButton(
+                            "Clear Resolved",
+                            accent = TerminalPalette.Coral,
+                            enabled = summary.resolvedCount + summary.interruptedCount > 0,
+                            onClick = { confirmClear = true }
+                        )
                     }
                 }
             }
         }
 
         item {
-            OutlinedTextField(
-                value = symbolQuery,
-                onValueChange = { symbolQuery = it },
-                placeholder = { Text("Search symbol…") },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+            TerminalSearchBar(
+                query = symbolQuery,
+                placeholder = "Search symbol…",
+                onQueryChange = { symbolQuery = it }
             )
         }
 
@@ -168,22 +157,18 @@ fun OutcomesTab(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                FilterChip(
-                    selected = statusFilter == null,
-                    onClick = { statusFilter = null },
-                    label = { Text("All", style = MaterialTheme.typography.labelSmall) }
-                )
+                TerminalFilterPill("All", statusFilter == null) { statusFilter = null }
                 OutcomeStatus.entries.forEach { st ->
-                    FilterChip(
-                        selected = statusFilter == st,
-                        onClick = { statusFilter = if (statusFilter == st) null else st },
-                        label = {
-                            Text(
-                                st.label.lowercase().replaceFirstChar { it.uppercase() },
-                                style = MaterialTheme.typography.labelSmall
-                            )
-                        }
-                    )
+                    val ac = when (st) {
+                        OutcomeStatus.RESOLVED -> TerminalPalette.Green
+                        OutcomeStatus.PENDING -> TerminalPalette.Amber
+                        OutcomeStatus.INTERRUPTED -> TerminalPalette.Coral
+                    }
+                    TerminalFilterPill(
+                        st.label.lowercase().replaceFirstChar { it.uppercase() },
+                        statusFilter == st,
+                        accent = ac
+                    ) { statusFilter = if (statusFilter == st) null else st }
                 }
             }
         }
@@ -196,12 +181,12 @@ fun OutcomesTab(
                         .padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text("No tracked outcomes yet", style = MaterialTheme.typography.titleSmall)
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Text("NO TRACKED OUTCOMES", color = TerminalPalette.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
+                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Forward outcomes start automatically whenever a Capture When rule triggers. NEUTRAL rules are excluded from Win Rate / Avg Edge.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = "Forward outcomes start automatically when a Capture When rule triggers. NEUTRAL rules are excluded from Win Rate / Avg Edge.",
+                        color = TerminalPalette.Muted,
+                        fontSize = 12.sp
                     )
                 }
             }
@@ -210,66 +195,79 @@ fun OutcomesTab(
                 val expanded = expandedId == o.outcomeId
                 val rawMode = o.outcomeId in showRawScoresFor
                 val statusColor = when (o.status) {
-                    OutcomeStatus.RESOLVED -> BullGreen
-                    OutcomeStatus.PENDING -> WarnAmber
-                    OutcomeStatus.INTERRUPTED -> BearRed
+                    OutcomeStatus.RESOLVED -> TerminalPalette.Green
+                    OutcomeStatus.PENDING -> TerminalPalette.Amber
+                    OutcomeStatus.INTERRUPTED -> TerminalPalette.Coral
                 }
                 val dirColor = when (o.direction) {
-                    RuleDirection.BULLISH -> BullGreen
-                    RuleDirection.BEARISH -> BearRed
-                    RuleDirection.NEUTRAL -> MaterialTheme.colorScheme.primary
+                    RuleDirection.BULLISH -> TerminalPalette.Green
+                    RuleDirection.BEARISH -> TerminalPalette.Coral
+                    RuleDirection.NEUTRAL -> TerminalPalette.Muted
                 }
                 val exitOrCur = o.exitPrice ?: o.currentPrice
 
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    color = TerminalPalette.CardBg,
+                    border = BorderStroke(1.dp, if (expanded) TerminalPalette.Blue.copy(alpha = 0.6f) else TerminalPalette.Border),
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { expandedId = if (expanded) null else o.outcomeId }
                 ) {
                     Column(
-                        modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                        modifier = Modifier.padding(11.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "${o.symbol} · ${o.timeframe.label}",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
-                            )
-                            BadgePill(o.direction.label, dirColor)
-                            BadgePill(o.status.label, statusColor)
+                            Text(o.symbol, color = TerminalPalette.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
+                            TerminalPill(o.timeframe.label, TerminalPalette.Blue)
+                            TerminalPill("${o.ruleName} v${o.ruleRevision}", TerminalPalette.Cyan)
+                            TerminalPill(o.direction.label, dirColor)
                             Spacer(modifier = Modifier.weight(1f))
-                            Text(
-                                text = "v${o.ruleRevision}",
-                                style = MaterialTheme.typography.labelSmall.merge(TabularNumStyle),
-                                color = MaterialTheme.colorScheme.primary
+                            Icon(
+                                if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = TerminalPalette.Muted,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
-                        Text(
-                            text = "${o.ruleName} · Entry ${fmtPx(o.entryPrice)} → ${fmtPx(exitOrCur)} · Edge ${fmtSigned(o.directionalEdgePct)}",
-                            style = MaterialTheme.typography.bodySmall.merge(TabularNumStyle),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            TerminalPill(o.status.label, statusColor)
                             Text(
-                                text = "WINDOW t-${o.preCount}..t+${o.postCount}",
-                                style = MaterialTheme.typography.labelSmall.merge(TabularNumStyle),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = "Entry ${TrajectoryFormatter.formatPrice(o.entryPrice)} → ${TrajectoryFormatter.formatPrice(exitOrCur)}",
+                                style = TerminalNumStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             )
                             Text(
-                                text = "PRE ${o.preCount} · POST ${o.postCount} · MFE ${fmtSigned(o.mfePct)} · MAE ${fmtSigned(o.maePct)}",
-                                style = MaterialTheme.typography.labelSmall.merge(TabularNumStyle),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = fmtSigned(o.directionalEdgePct),
+                                style = TerminalNumStyle.copy(
+                                    color = when {
+                                        o.directionalEdgePct == null -> TerminalPalette.Muted
+                                        o.directionalEdgePct >= 0.0 -> TerminalPalette.Green
+                                        else -> TerminalPalette.Coral
+                                    },
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
                             )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            TerminalPill("WINDOW t-${o.preCount}..t+${o.postCount}", TerminalPalette.TextSecondary)
+                            TerminalPill("PRE ${o.preCount}", TerminalPalette.Muted)
+                            TerminalPill("POST ${o.postCount}", TerminalPalette.Muted)
+                            TerminalPill("MFE ${fmtSigned(o.mfePct)}", TerminalPalette.Green)
+                            TerminalPill("MAE ${fmtSigned(o.maePct)}", TerminalPalette.Coral)
                         }
 
                         AnimatedVisibility(visible = expanded) {
@@ -279,56 +277,63 @@ fun OutcomesTab(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(top = 6.dp),
+                                    .padding(top = 4.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                                HorizontalDivider(color = TerminalPalette.Border)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    FilterChip(
-                                        selected = !rawMode,
-                                        onClick = { showRawScoresFor = showRawScoresFor - o.outcomeId },
-                                        label = { Text("Timeline", style = MaterialTheme.typography.labelSmall) }
-                                    )
-                                    FilterChip(
-                                        selected = rawMode,
-                                        onClick = { showRawScoresFor = showRawScoresFor + o.outcomeId },
-                                        label = { Text("Raw Scores", style = MaterialTheme.typography.labelSmall) }
-                                    )
+                                    TerminalFilterPill("Timeline", !rawMode, TerminalPalette.Cyan) {
+                                        showRawScoresFor = showRawScoresFor - o.outcomeId
+                                    }
+                                    TerminalFilterPill("Raw Scores", rawMode, TerminalPalette.Cyan) {
+                                        showRawScoresFor = showRawScoresFor + o.outcomeId
+                                    }
                                     Spacer(modifier = Modifier.weight(1f))
-                                    TextButton(onClick = { onCopyCsv(OutcomeTrajectoryFormatter.buildCsv(listOf(o))) }) {
-                                        Text("Copy CSV", style = MaterialTheme.typography.labelSmall)
-                                    }
-                                    TextButton(onClick = { onShareCsv(OutcomeTrajectoryFormatter.buildCsv(listOf(o))) }) {
-                                        Text("Share", style = MaterialTheme.typography.labelSmall)
-                                    }
+                                    TerminalActionButton("Copy CSV", accent = TerminalPalette.TextPrimary, onClick = {
+                                        onCopyCsv(OutcomeTrajectoryFormatter.buildCsv(listOf(o)))
+                                    })
+                                    TerminalActionButton("Share", accent = TerminalPalette.TextPrimary, onClick = {
+                                        onShareCsv(OutcomeTrajectoryFormatter.buildCsv(listOf(o)))
+                                    })
                                 }
 
                                 if (rawMode) {
-                                    o.scanPoints.sortedBy { it.stepOffset }.forEach { pt ->
-                                        val lbl = if (pt.stepOffset == 0) "t0" else if (pt.stepOffset > 0) "t+${pt.stepOffset}" else "t${pt.stepOffset}"
-                                        Text(
-                                            text = "$lbl: ${pt.numericValues.entries.joinToString(" · ") { (k, v) -> "${k.substringAfterLast('.')}=${String.format(Locale.US, "%.2f", v)}" }}",
-                                            style = MaterialTheme.typography.labelSmall.merge(TabularNumStyle),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(TerminalPalette.InnerBg)
+                                            .border(1.dp, TerminalPalette.Border, RoundedCornerShape(8.dp))
+                                            .padding(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        o.scanPoints.sortedBy { it.stepOffset }.forEach { pt ->
+                                            val lbl = if (pt.stepOffset == 0) "t0" else if (pt.stepOffset > 0) "t+${pt.stepOffset}" else "t${pt.stepOffset}"
+                                            Text(
+                                                text = "$lbl: ${pt.numericValues.entries.joinToString(" · ") { (k, v) -> "${k.substringAfterLast('.')}=${String.format(Locale.US, "%.2f", v)}" }}",
+                                                style = TerminalNumStyle.copy(color = TerminalPalette.TextSecondary, fontSize = 10.sp)
+                                            )
+                                        }
                                     }
                                 } else {
-                                    // 10-column horizontally scrollable Trajectory Timeline (NO IntrinsicSize.Min!)
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(TerminalPalette.InnerBg)
+                                            .border(1.dp, TerminalPalette.Border, RoundedCornerShape(8.dp))
                                             .horizontalScroll(rememberScrollState())
                                     ) {
                                         Column(modifier = Modifier.width(860.dp)) {
                                             TenColHeader()
-                                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                                            HorizontalDivider(color = TerminalPalette.Border)
                                             formattedRows.forEach { r ->
                                                 TenColRow(r)
-                                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                                                HorizontalDivider(color = TerminalPalette.BorderSubtle)
                                             }
                                         }
                                     }
@@ -343,17 +348,18 @@ fun OutcomesTab(
 
     if (confirmClear) {
         AlertDialog(
+            containerColor = TerminalPalette.CardBg,
             onDismissRequest = { confirmClear = false },
-            title = { Text("Clear Resolved Outcomes?") },
-            text = { Text("Deletes RESOLVED and INTERRUPTED outcomes only. PENDING outcomes and independent harvest records are never touched.") },
+            title = { Text("Clear Resolved Outcomes?", color = TerminalPalette.TextPrimary) },
+            text = { Text("Deletes RESOLVED and INTERRUPTED outcomes only. PENDING outcomes and independent harvest records are never touched.", color = TerminalPalette.TextSecondary) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmClear = false
                     onClearResolved()
-                }) { Text("Clear", color = BearRed) }
+                }) { Text("Clear", color = TerminalPalette.Coral) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmClear = false }) { Text("Cancel") }
+                TextButton(onClick = { confirmClear = false }) { Text("Cancel", color = TerminalPalette.TextSecondary) }
             }
         )
     }
@@ -361,77 +367,69 @@ fun OutcomesTab(
 
 @Composable
 private fun TenColHeader() {
-    val st = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .background(TerminalPalette.PanelBg)
             .padding(horizontal = 8.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text("STEP", style = st, modifier = Modifier.width(46.dp))
-        Text("ΔSTEP", style = st, modifier = Modifier.width(48.dp))
-        Text("PRICE", style = st, modifier = Modifier.width(74.dp))
-        Text("S/T/I/C/TR", style = st, modifier = Modifier.width(104.dp))
-        Text("OIΔ%", style = st, modifier = Modifier.width(62.dp))
-        Text("FLOWΔ% · B/S", style = st, modifier = Modifier.width(120.dp))
-        Text("STAGE", style = st, modifier = Modifier.width(96.dp))
-        Text("OI / FLOW", style = st, modifier = Modifier.width(104.dp))
-        Text("CONSENSUS / TIER", style = st, modifier = Modifier.width(110.dp))
-        Text("EXIT FLAG", style = st, modifier = Modifier.width(70.dp))
+        Text("STEP", color = TerminalPalette.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(46.dp))
+        Text("ΔSTEP", color = TerminalPalette.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(48.dp))
+        Text("PRICE", color = TerminalPalette.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(78.dp))
+        Text("S/T/I/C/TR", color = TerminalPalette.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(104.dp))
+        Text("OIΔ%", color = TerminalPalette.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(62.dp))
+        Text("FLOWΔ% · B/S", color = TerminalPalette.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(120.dp))
+        Text("STAGE", color = TerminalPalette.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(96.dp))
+        Text("OI / FLOW", color = TerminalPalette.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(102.dp))
+        Text("CONSENSUS / TIER", color = TerminalPalette.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(108.dp))
+        Text("EXIT FLAG", color = TerminalPalette.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(70.dp))
     }
 }
 
 @Composable
 private fun TenColRow(row: FormattedOutcomeRow) {
-    val accent = MaterialTheme.colorScheme.primary
-    val bg = if (row.isTriggerRow) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f) else MaterialTheme.colorScheme.surface
-    val shape = RoundedCornerShape(4.dp)
-    val st = MaterialTheme.typography.labelSmall.merge(TabularNumStyle).copy(
-        fontWeight = if (row.isTriggerRow) FontWeight.Bold else FontWeight.Normal
-    )
-    // Distinct t0 highlight using 3.dp left accent bar via drawBehind (NEVER IntrinsicSize.Min).
+    val bg = if (row.isTriggerRow) TerminalPalette.Cyan.copy(alpha = 0.08f) else TerminalPalette.InnerBg
+    val oiColor = if (row.oiDeltaText.startsWith("+")) TerminalPalette.Green else if (row.oiDeltaText.startsWith("-") && row.oiDeltaText != "--") TerminalPalette.Coral else TerminalPalette.Muted
+    val flColor = if (row.flowDeltaText.startsWith("+")) TerminalPalette.Green else if (row.flowDeltaText.startsWith("-") && row.flowDeltaText != "--") TerminalPalette.Coral else TerminalPalette.Muted
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
             .background(bg)
             .drawBehind {
                 if (row.isTriggerRow) {
-                    drawRect(color = accent, size = Size(width = 3.dp.toPx(), height = size.height))
+                    drawRect(color = TerminalPalette.Cyan, size = Size(width = 3.dp.toPx(), height = size.height))
                 }
             }
             .padding(horizontal = 8.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(row.stepLabel, style = st, modifier = Modifier.width(46.dp))
-        Text(row.deltaStepLabel, style = st, modifier = Modifier.width(48.dp))
-        Text(row.priceText, style = st, modifier = Modifier.width(74.dp))
-        Text(row.scoresText, style = st, modifier = Modifier.width(104.dp))
-        Text(row.oiDeltaText, style = st, modifier = Modifier.width(62.dp))
-        Text("${row.flowDeltaText}\n${row.buySellText}", style = st, maxLines = 2, modifier = Modifier.width(120.dp))
-        Text(row.stageText, style = st, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(96.dp))
-        Text(row.oiFlowRegimeText, style = st, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(104.dp))
-        Text(row.consensusTierText, style = st, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(110.dp))
-        Text(row.exitFlagText, style = st, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(70.dp))
+        Text(row.stepLabel, style = TerminalNumStyle.copy(color = if (row.isTriggerRow) TerminalPalette.Cyan else TerminalPalette.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold), modifier = Modifier.width(46.dp))
+        Text(row.deltaStepLabel, style = TerminalNumStyle.copy(color = TerminalPalette.TextSecondary, fontSize = 10.sp), modifier = Modifier.width(48.dp))
+        Text(row.priceText, style = TerminalNumStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold), modifier = Modifier.width(78.dp))
+        Text(row.scoresText, style = TerminalNumStyle.copy(fontSize = 11.sp), modifier = Modifier.width(104.dp))
+        Text(row.oiDeltaText, style = TerminalNumStyle.copy(color = oiColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold), modifier = Modifier.width(62.dp))
+        Column(modifier = Modifier.width(120.dp)) {
+            Text(row.flowDeltaText, style = TerminalNumStyle.copy(color = flColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold))
+            Text(row.buySellText, style = TerminalNumStyle.copy(color = TerminalPalette.TextSecondary, fontSize = 9.sp))
+        }
+        Text(row.stageText, color = TerminalPalette.TextPrimary, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(96.dp))
+        Text(row.oiFlowRegimeText, color = TerminalPalette.TextSecondary, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(102.dp))
+        Text(row.consensusTierText, color = TerminalPalette.TextSecondary, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(108.dp))
+        Text(row.exitFlagText, color = TerminalPalette.Muted, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(70.dp))
     }
 }
 
 @Composable
-private fun OutcomeStat(
-    label: String,
-    value: String,
-    color: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurface
-) {
+private fun OutcomeKpi(label: String, value: String, color: Color = TerminalPalette.TextPrimary) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, style = MaterialTheme.typography.labelLarge.merge(TabularNumStyle).copy(fontWeight = FontWeight.Bold), color = color)
+        Text(label, color = TerminalPalette.Muted, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.4.sp)
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(value, style = TerminalNumStyle.copy(color = color, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold))
     }
 }
-
-private fun fmtPx(v: Double): String =
-    if (v.isFinite() && v > 0.0) String.format(Locale.US, "%.2f", v) else "--"
 
 private fun fmtSigned(v: Double?): String =
     if (v == null || !v.isFinite()) "--" else String.format(Locale.US, "%+.2f%%", v)

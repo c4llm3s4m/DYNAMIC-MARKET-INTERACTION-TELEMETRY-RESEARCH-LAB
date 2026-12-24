@@ -96,7 +96,7 @@ class OutcomeTrackingTest {
         assertEquals("t0", rows[1].stepLabel)
         assertTrue(rows[1].isTriggerRow)
         assertEquals("72/64/58/22/80", rows[1].scoresText)
-        assertTrue(rows[1].buySellText.endsWith("%"))
+        assertTrue(rows[1].buySellText.endsWith("%S"))
 
         val csv = OutcomeTrajectoryFormatter.buildCsv(
             listOf(sampleOutcome("o1", RuleDirection.BULLISH, OutcomeStatus.RESOLVED, edge = 2.0).copy(scanPoints = pts))

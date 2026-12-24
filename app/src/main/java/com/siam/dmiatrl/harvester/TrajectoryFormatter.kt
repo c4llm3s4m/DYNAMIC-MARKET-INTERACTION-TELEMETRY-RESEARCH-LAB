@@ -1,11 +1,13 @@
 package com.siam.dmiatrl.harvester
 
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Pure-Kotlin pre-formatted trajectory table row so Compose performs zero heavy string
- * formatting inside layout/recomposition.
+ * Pure-Kotlin pre-formatted trajectory table row with all 5 scores (`S/T/I/C/TR`),
+ * adaptive price precision (handles `$0.008918` micro-caps cleanly), and tenths-rounded
+ * `54.8%B / 45.2%S` flow splits.
  */
 data class FormattedTrajectoryRow(
     val stepLabel: String,
@@ -23,15 +25,29 @@ data class FormattedTrajectoryRow(
 object TrajectoryFormatter {
 
     /**
+     * Smart price precision so `$0.008918` never rounds to `0.01`.
+     */
+    fun formatPrice(price: Double?): String {
+        if (price == null || !price.isFinite() || price <= 0.0) return "--"
+        val ap = abs(price)
+        return when {
+            ap < 0.01 -> String.format(Locale.US, "$%.6f", price)
+            ap < 1.0 -> String.format(Locale.US, "$%.5f", price)
+            ap < 100.0 -> String.format(Locale.US, "$%.3f", price)
+            else -> String.format(Locale.US, "$%,.2f", price)
+        }
+    }
+
+    /**
      * Rounds bounded `deltaPct ∈ [-100, +100]` to tenths-percent `B / S` shares that ALWAYS
-     * sum to exactly `100.0%` (e.g., `54.3% / 45.7%`).
+     * sum to exactly `100.0%` (e.g., `54.8%B / 45.2%S`).
      */
     fun formatBuySellPair(deltaPct: Double?): String {
-        if (deltaPct == null || !deltaPct.isFinite()) return "-- / --"
+        if (deltaPct == null || !deltaPct.isFinite()) return "--"
         val clamped = deltaPct.coerceIn(-100.0, 100.0)
         val buyTenths = (((100.0 + clamped) / 2.0) * 10.0).roundToInt().coerceIn(0, 1000)
         val sellTenths = 1000 - buyTenths
-        return String.format(Locale.US, "%.1f/%.1f%%", buyTenths / 10.0, sellTenths / 10.0)
+        return String.format(Locale.US, "%.1f%%B / %.1f%%S", buyTenths / 10.0, sellTenths / 10.0)
     }
 
     fun formatRows(event: RecordedTelemetryEvent): List<FormattedTrajectoryRow> {
@@ -41,7 +57,7 @@ object TrajectoryFormatter {
         val out = ArrayList<FormattedTrajectoryRow>(pre.size + 1 + post.size)
 
         pre.forEachIndexed { idx, pt ->
-            val offset = idx - pre.size // e.g. -5..-1
+            val offset = idx - pre.size
             out.add(buildRow("t$offset", offset, false, pt.isClosed, pt.price, pt.numericValues, emptyList()))
         }
 
@@ -58,7 +74,7 @@ object TrajectoryFormatter {
         )
 
         post.forEachIndexed { idx, pt ->
-            val offset = idx + 1 // +1..+N
+            val offset = idx + 1
             out.add(buildRow("t+$offset", offset, false, pt.isClosed, pt.price, pt.numericValues, emptyList()))
         }
 
@@ -79,11 +95,11 @@ object TrajectoryFormatter {
             offset < 0 -> "${offset}s"
             else -> "+${offset}s"
         }
-        val priceText = if (price.isFinite() && price > 0.0) String.format(Locale.US, "%.2f", price) else "--"
         val s = fmtScore(nums["scanner.structuralDirectionScore"])
         val t = fmtScore(nums["scanner.tacticalDirectionScore"])
         val i = fmtScore(nums["scanner.inventoryScore"])
         val c = fmtScore(nums["scanner.crowdingRiskScore"])
+        val tr = fmtScore(nums["scanner.tradeabilityScore"])
         val oi = fmtSignedPct(nums["scanner.oiDeltaPercent"])
         val flowDelta = nums["scanner.ofDeltaPct"]
         val flow = fmtSignedPct(flowDelta)
@@ -98,8 +114,8 @@ object TrajectoryFormatter {
             deltaStepLabel = deltaLabel,
             isTriggerRow = isTrigger,
             isClosed = isClosed,
-            priceText = priceText,
-            scoresText = "$s/$t/$i/$c",
+            priceText = formatPrice(price),
+            scoresText = "$s/$t/$i/$c/$tr",
             oiDeltaText = oi,
             flowText = flow,
             buySellText = bs,
