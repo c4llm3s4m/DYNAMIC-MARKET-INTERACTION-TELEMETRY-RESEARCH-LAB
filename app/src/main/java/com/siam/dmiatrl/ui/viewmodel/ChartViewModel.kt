@@ -43,16 +43,32 @@ import com.siam.dmiatrl.indicator.tsi.TsiBarOutput
 import com.siam.dmiatrl.indicator.tsi.TsiIndicator
 import com.siam.dmiatrl.indicator.tsi.TsiSeriesResult
 import com.siam.dmiatrl.indicator.tsi.TsiSettings
+import com.siam.dmiatrl.DmiatrlApplication
+import com.siam.dmiatrl.harvester.HarvestSessionConfig
+import com.siam.dmiatrl.harvester.HarvestSessionState
+import com.siam.dmiatrl.harvester.HarvesterStorageStats
+import com.siam.dmiatrl.harvester.RecordedTelemetryEvent
+import com.siam.dmiatrl.rule.ResearchRule
+import com.siam.dmiatrl.rule.RuleAnchorProvenance
+import com.siam.dmiatrl.rule.RuleCondition
+import com.siam.dmiatrl.rule.RuleConditionGroup
+import com.siam.dmiatrl.rule.RuleDirection
+import com.siam.dmiatrl.rule.RuleLogicOp
+import com.siam.dmiatrl.rule.RuleRevisionSnapshot
+import com.siam.dmiatrl.rule.SavedRuleRecord
+import com.siam.dmiatrl.rule.SqliteRuleStore
+import com.siam.dmiatrl.telemetry.ConditionOperator
 import com.siam.dmiatrl.telemetry.IndicatorBarSnapshot
 import com.siam.dmiatrl.telemetry.IndicatorTelemetryResolver
 import com.siam.dmiatrl.telemetry.SavedChartSnapshot
-import com.siam.dmiatrl.telemetry.SqliteTelemetryStore
 import com.siam.dmiatrl.telemetry.TelemetryAlignmentResult
 import com.siam.dmiatrl.telemetry.TelemetryAvailability
+import com.siam.dmiatrl.telemetry.TelemetryFieldType
 import com.siam.dmiatrl.telemetry.TelemetryImportProgress
 import com.siam.dmiatrl.telemetry.TelemetryImportService
 import com.siam.dmiatrl.telemetry.TelemetryImportSummary
 import com.siam.dmiatrl.telemetry.TelemetrySnapshot
+import java.io.OutputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import java.io.InputStream
@@ -100,10 +116,14 @@ class ChartViewModel(
     private val savedStateHandle: SavedStateHandle
 ) : AndroidViewModel(application) {
 
+    private val app = application as DmiatrlApplication
     private val prefs = AppPreferences(application)
     private val cache = SqliteCandleCache(application)
     private val oiCache = SqliteOiCache(application)
-    private val telemetryStore = SqliteTelemetryStore(application)
+    private val telemetryStore = app.telemetryStore
+    private val ruleStore = app.ruleStore
+    private val harvesterStore = app.harvesterStore
+    private val harvesterCoordinator = app.harvesterCoordinator
     private val telemetryImporter = TelemetryImportService(telemetryStore)
     private val stateJson = Json { ignoreUnknownKeys = true }
     private val api = BinanceFuturesApi()
@@ -187,6 +207,20 @@ class ChartViewModel(
     private val _lastImportSummary = MutableStateFlow<TelemetryImportSummary?>(null)
     val lastImportSummary: StateFlow<TelemetryImportSummary?> = _lastImportSummary.asStateFlow()
 
+    // Integrated Rule Studio & Harvester state (app-scoped coordinator)
+    private val _savedRules = MutableStateFlow<List<SavedRuleRecord>>(emptyList())
+    val savedRules: StateFlow<List<SavedRuleRecord>> = _savedRules.asStateFlow()
+
+    private val _ruleEvents = MutableStateFlow<List<RecordedTelemetryEvent>>(emptyList())
+    val ruleEvents: StateFlow<List<RecordedTelemetryEvent>> = _ruleEvents.asStateFlow()
+
+    private val _independentObs = MutableStateFlow<List<RecordedTelemetryEvent>>(emptyList())
+    val independentObs: StateFlow<List<RecordedTelemetryEvent>> = _independentObs.asStateFlow()
+
+    val harvestSessions: StateFlow<List<HarvestSessionState>> = harvesterCoordinator.sessions
+    val harvesterStorageStats: StateFlow<HarvesterStorageStats> = harvesterCoordinator.storageStats
+    val harvesterNotice: StateFlow<String?> = harvesterCoordinator.lastNotice
+
     // Full tunable Card 1–9 + VALT telemetry state
     private val _telemetryConfig = MutableStateFlow(prefs.getTelemetryConfig())
     val telemetryConfig: StateFlow<TelemetryConfig> = _telemetryConfig.asStateFlow()
@@ -231,6 +265,7 @@ class ChartViewModel(
         syncOiHistory(initial.selectedSymbol, initial.selectedTimeframe, force = true)
         syncTelemetryExtras(initial.selectedSymbol, initial.selectedTimeframe, force = true)
         refreshTelemetryCountAndHistory()
+        refreshRulesAndHarvester()
         initial.selection?.let { refreshTelemetryAlignment(it) }
 
         viewModelScope.launch {
@@ -971,7 +1006,6 @@ class ChartViewModel(
         symbol = _chromeState.value.selectedSymbol,
         timeframe = _chromeState.value.selectedTimeframe,
         openTimeMs = openTimeMs,
-        ravvBar = findRavvBarAt(openTimeMs),
         tsiBar = findTsiBarAt(openTimeMs),
         ritBar = findRitBarAt(openTimeMs)
     )
@@ -1019,7 +1053,6 @@ class ChartViewModel(
                         symbol = sel.symbol,
                         timeframe = sel.timeframe,
                         candle = candle,
-                        ravvBar = findRavvBarAt(candle.openTimeMs),
                         tsiBar = findTsiBarAt(candle.openTimeMs),
                         ritBar = findRitBarAt(candle.openTimeMs),
                         capturedAtMs = nowMs,
@@ -1039,7 +1072,6 @@ class ChartViewModel(
                             symbol = sel.symbol,
                             timeframe = sel.timeframe,
                             candle = candle,
-                            ravvBar = findRavvBarAt(candle.openTimeMs),
                             tsiBar = findTsiBarAt(candle.openTimeMs),
                             ritBar = findRitBarAt(candle.openTimeMs),
                             capturedAtMs = nowMs,
@@ -1130,6 +1162,215 @@ class ChartViewModel(
             startOpenMs = startMs,
             endOpenMs = endMs,
             limit = 300
+        )
+        _ruleEvents.value = harvesterStore.listRuleEvents(
+            symbol = sym,
+            timeframe = tf,
+            startMs = startMs,
+            endMs = endMs,
+            limit = 250
+        )
+        _independentObs.value = harvesterStore.listIndependentObs(
+            symbol = sym,
+            timeframe = tf,
+            startMs = startMs,
+            endMs = endMs,
+            limit = 250
+        )
+    }
+
+    fun refreshRulesAndHarvester() {
+        viewModelScope.launch {
+            _savedRules.value = ruleStore.listRules()
+            harvesterCoordinator.refreshState()
+            refreshTelemetryHistoryInternal()
+        }
+    }
+
+    fun saveRule(rule: ResearchRule, allowUpdateExisting: Boolean) {
+        viewModelScope.launch {
+            when (val res = ruleStore.saveRule(rule, allowUpdateExisting)) {
+                is SqliteRuleStore.SaveResult.Saved -> {
+                    _chromeState.update { it.copy(statusNotice = "Saved rule '${res.rule.name}' (rev ${res.rule.revision})") }
+                    refreshRulesAndHarvester()
+                }
+                is SqliteRuleStore.SaveResult.Rejected -> {
+                    _chromeState.update { it.copy(statusNotice = "Rule rejected: ${res.message}") }
+                }
+            }
+        }
+    }
+
+    fun setRuleEnabled(ruleId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            when (val res = ruleStore.setRuleEnabled(ruleId, enabled)) {
+                is SqliteRuleStore.SaveResult.Saved -> {
+                    refreshRulesAndHarvester()
+                }
+                is SqliteRuleStore.SaveResult.Rejected -> {
+                    _chromeState.update { it.copy(statusNotice = res.message) }
+                }
+            }
+        }
+    }
+
+    fun duplicateRule(ruleId: String) {
+        viewModelScope.launch {
+            ruleStore.duplicateRule(ruleId)
+            refreshRulesAndHarvester()
+        }
+    }
+
+    fun deleteRule(ruleId: String) {
+        viewModelScope.launch {
+            ruleStore.deleteRule(ruleId)
+            refreshRulesAndHarvester()
+        }
+    }
+
+    suspend fun loadRuleRevisions(ruleId: String): List<RuleRevisionSnapshot> =
+        ruleStore.listRevisions(ruleId)
+
+    fun captureNow() {
+        val state = _fullTelemetry.value ?: return
+        val window = windowState.value
+        val latest = window.latestCandle
+        val tsiBar = latest?.let { findTsiBarAt(it.openTimeMs) }
+        val ritBar = latest?.let { findRitBarAt(it.openTimeMs) }
+        harvesterCoordinator.captureNow(
+            state = state,
+            tsiBar = tsiBar,
+            ritBar = ritBar,
+            isClosed = latest?.isClosed ?: true
+        )
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(150L)
+            refreshRulesAndHarvester()
+        }
+    }
+
+    fun startCaptureWhen(
+        rule: ResearchRule,
+        symbols: List<String>,
+        timeframes: List<Timeframe>,
+        config: HarvestSessionConfig
+    ) {
+        harvesterCoordinator.startCaptureWhen(rule, symbols, timeframes, config)
+        refreshRulesAndHarvester()
+    }
+
+    fun startIndependentHarvest(
+        symbols: List<String>,
+        timeframes: List<Timeframe>,
+        config: HarvestSessionConfig
+    ) {
+        harvesterCoordinator.startIndependentHarvest(symbols, timeframes, config)
+        refreshRulesAndHarvester()
+    }
+
+    fun stopHarvestSession(sessionId: String) {
+        harvesterCoordinator.stopSession(sessionId)
+        refreshRulesAndHarvester()
+    }
+
+    fun pruneIndependentHarvest(retentionDays: Int) {
+        viewModelScope.launch {
+            val cutoff = System.currentTimeMillis() - (retentionDays.toLong() * 86_400_000L)
+            val deleted = harvesterStore.pruneIndependentOlderThan(cutoff)
+            harvesterCoordinator.refreshState()
+            refreshTelemetryHistoryInternal()
+            _chromeState.update { it.copy(statusNotice = "Pruned $deleted old independent harvest row(s)") }
+        }
+    }
+
+    fun exportHarvesterCsv(out: OutputStream) {
+        viewModelScope.launch {
+            try {
+                val rows = out.use { harvesterCoordinator.exportCsv(it) }
+                _chromeState.update { it.copy(statusNotice = "Exported $rows harvester row(s) to CSV") }
+            } catch (e: Exception) {
+                _chromeState.update { it.copy(statusNotice = "CSV export failed: ${e.message}") }
+            }
+        }
+    }
+
+    fun exportHarvesterJson(out: OutputStream) {
+        viewModelScope.launch {
+            try {
+                val rows = out.use { harvesterCoordinator.exportJson(it) }
+                _chromeState.update { it.copy(statusNotice = "Exported $rows harvester row(s) to JSON") }
+            } catch (e: Exception) {
+                _chromeState.update { it.copy(statusNotice = "JSON export failed: ${e.message}") }
+            }
+        }
+    }
+
+    fun buildRuleDraftFromSelection(): ResearchRule {
+        val chrome = _chromeState.value
+        val sel = chrome.selection
+        val align = _telemetryAlignment.value
+        val ft = _fullTelemetry.value
+        val conditions = ArrayList<RuleCondition>()
+
+        // Seed verified telemetry only (NEVER RAVV).
+        if (sel != null && sel !is ChartSelection.PriceSelection) {
+            val ind = align?.indicatorSnapshot
+            ind?.getNumeric("dmiatrl.tsi.tsi")?.let { v ->
+                conditions.add(
+                    RuleCondition(
+                        fieldId = "dmiatrl.tsi.tsi",
+                        type = TelemetryFieldType.NUMBER,
+                        operator = ConditionOperator.GTE,
+                        numericValue = v,
+                        referenceValueRaw = v.toString()
+                    )
+                )
+            }
+            align?.snapshots?.lastOrNull()?.getEnum("scanner.confirmedStage")?.let { stage ->
+                conditions.add(
+                    RuleCondition(
+                        fieldId = "scanner.confirmedStage",
+                        type = TelemetryFieldType.ENUM,
+                        operator = ConditionOperator.EQ,
+                        enumValue = stage,
+                        referenceValueRaw = stage
+                    )
+                )
+            }
+        }
+        if (conditions.isEmpty() && ft != null && ft.symbol == chrome.selectedSymbol) {
+            conditions.add(
+                RuleCondition(
+                    fieldId = "scanner.structuralDirectionScore",
+                    type = TelemetryFieldType.NUMBER,
+                    operator = ConditionOperator.GTE,
+                    numericValue = ft.card8.structuralDirectionScore.toDouble(),
+                    referenceValueRaw = ft.card8.structuralDirectionScore.toString()
+                )
+            )
+        }
+
+        val provenance = sel?.let {
+            RuleAnchorProvenance.fromSelection(
+                selection = it,
+                observationIds = align?.snapshots?.map { s -> s.observationId } ?: emptyList(),
+                availability = align?.availability ?: TelemetryAvailability.NO_DATA,
+                sourceSummary = when (it) {
+                    is ChartSelection.CandleSelection -> if (it.isClosed) "DMIATRL_HISTORICAL_RECONSTRUCTION" else "DMIATRL_LIVE_CAPTURE"
+                    is ChartSelection.RangeSelection -> "RANGE_SELECTION"
+                    is ChartSelection.PriceSelection -> "PRICE_ANCHOR"
+                }
+            )
+        }
+
+        return ResearchRule(
+            name = "Rule · ${chrome.selectedSymbol} ${chrome.selectedTimeframe.label}",
+            direction = RuleDirection.NEUTRAL,
+            symbolScope = chrome.selectedSymbol,
+            timeframeScope = chrome.selectedTimeframe,
+            rootLogic = RuleLogicOp.AND,
+            groups = listOf(RuleConditionGroup(id = "grp-1", logic = RuleLogicOp.AND, conditions = conditions)),
+            provenance = provenance
         )
     }
 
@@ -1243,6 +1484,13 @@ class ChartViewModel(
             }
             if (_chromeState.value.selectedSymbol == window.symbol && _chromeState.value.selectedTimeframe == window.timeframe) {
                 _fullTelemetry.value = state
+                val latest = window.latestCandle
+                harvesterCoordinator.onTelemetryTick(
+                    state = state,
+                    tsiBar = latest?.let { findTsiBarAt(it.openTimeMs) },
+                    ritBar = latest?.let { findRitBarAt(it.openTimeMs) },
+                    isClosed = latest?.isClosed ?: true
+                )
             }
         }
     }
@@ -1292,7 +1540,6 @@ class ChartViewModel(
         repository.close()
         cache.close()
         oiCache.close()
-        telemetryStore.close()
         super.onCleared()
     }
 

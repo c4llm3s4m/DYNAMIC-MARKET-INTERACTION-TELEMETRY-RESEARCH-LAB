@@ -25,8 +25,7 @@ enum class TelemetryFieldType {
 
 @Serializable
 enum class TelemetryFieldNamespace(val prefix: String, val label: String) {
-    SCANNER("scanner.", "Scanner"),
-    RAVV("dmiatrl.ravv.", "RAVV V1.2"),
+    SCANNER("scanner.", "Scanner / Cards 1–9"),
     TSI("dmiatrl.tsi.", "TSI V1"),
     RIT("dmiatrl.rit.", "RIT (VALT)")
 }
@@ -39,8 +38,29 @@ enum class TelemetryAvailability(val label: String) {
     STALE("STALE")
 }
 
+@Serializable
+enum class ConditionOperator(val symbol: String, val label: String) {
+    GT(">", "Greater than"),
+    GTE(">=", "At least"),
+    LT("<", "Less than"),
+    LTE("<=", "At most"),
+    EQ("==", "Equals"),
+    NEQ("!=", "Not equals"),
+    BETWEEN("between", "Between [min, max]"),
+    APPROX_EQ("≈", "Within tolerance"),
+    DELTA_GTE("Δ>=", "Change >= (lookback)"),
+    DELTA_LTE("Δ<=", "Change <= (lookback)");
+
+    companion object {
+        val NUMERIC_OPS = listOf(GT, GTE, LT, LTE, EQ, NEQ, BETWEEN, APPROX_EQ, DELTA_GTE, DELTA_LTE)
+        val ENUM_OPS = listOf(EQ, NEQ)
+        val BOOLEAN_OPS = listOf(EQ)
+    }
+}
+
 /**
- * Metadata describing a single verified telemetry or chart-indicator field.
+ * Metadata describing a single verified telemetry or research-indicator field.
+ * NOTE: RAVV is cosmetic/visual only and is strictly excluded from telemetry & rules.
  */
 data class TelemetryFieldDef(
     val id: String,
@@ -61,7 +81,14 @@ data class TelemetryFieldDef(
     val unsupportedReason: String? = null,
     val methodologyTag: String = "",
     val description: String = ""
-)
+) {
+    val supportedOperators: List<ConditionOperator>
+        get() = when (type) {
+            TelemetryFieldType.NUMBER -> ConditionOperator.NUMERIC_OPS
+            TelemetryFieldType.ENUM -> ConditionOperator.ENUM_OPS
+            TelemetryFieldType.BOOLEAN -> ConditionOperator.BOOLEAN_OPS
+        }
+}
 
 /**
  * Immutable historical telemetry snapshot imported from PerpRadarScanner ML Harvest CSV
@@ -121,8 +148,8 @@ data class TelemetrySnapshot(
 }
 
 /**
- * Snapshot of verified DMIATRL indicator values at a single exact candle `openTimeMs`.
- * Stored separately under `dmiatrl.ravv.*`, `dmiatrl.tsi.*`, and `dmiatrl.rit.*`.
+ * Snapshot of verified DMIATRL research indicator values at a single exact candle `openTimeMs`.
+ * Stored separately under `dmiatrl.tsi.*` and `dmiatrl.rit.*` (RAVV is cosmetic/visual only).
  */
 @Serializable
 data class IndicatorBarSnapshot(
@@ -166,7 +193,9 @@ data class IndicatorBarSnapshot(
 enum class ObservationSourceType(val label: String) {
     DMIATRL_HISTORICAL_RECONSTRUCTION("DMIATRL_HISTORICAL_RECONSTRUCTION"),
     DMIATRL_LIVE_CAPTURE("DMIATRL_LIVE_CAPTURE"),
-    SCANNER_IMPORTED_CAPTURE("SCANNER_IMPORTED_CAPTURE")
+    SCANNER_IMPORTED_CAPTURE("SCANNER_IMPORTED_CAPTURE"),
+    RULE_TRIGGERED_CAPTURE("RULE_TRIGGERED_CAPTURE"),
+    INDEPENDENT_HARVEST("INDEPENDENT_HARVEST")
 }
 
 /**

@@ -1,0 +1,358 @@
+package com.siam.dmiatrl.harvester
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import com.siam.dmiatrl.data.model.Timeframe
+import com.siam.dmiatrl.rule.RuleDirection
+import com.siam.dmiatrl.telemetry.ObservationSourceType
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import java.io.BufferedWriter
+import java.io.File
+import java.io.OutputStream
+import java.io.OutputStreamWriter
+
+/**
+ * WAL-mode SQLite store with **strictly isolated tables** for:
+ * - `harvest_sessions`
+ * - `rule_triggered_events` (NEVER pruned by independent harvest retention)
+ * - `independent_harvest_obs` (retention-pruned independently; never touches Scanner imports or rule events)
+ */
+class SqliteHarvesterStore(private val context: Context) :
+    SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = false
+    }
+
+    companion object {
+        private const val DB_NAME = "dmiatrl_harvester.db"
+        private const val DB_VERSION = 1
+        private const val TABLE_SESSIONS = "harvest_sessions"
+        private const val TABLE_RULE_EVENTS = "rule_triggered_events"
+        private const val TABLE_INDEPENDENT = "independent_harvest_obs"
+    }
+
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        db.enableWriteAheadLogging()
+    }
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_SESSIONS (
+                session_id TEXT NOT NULL PRIMARY KEY,
+                mode TEXT NOT NULL,
+                status TEXT NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                payload_json TEXT NOT NULL
+            ) WITHOUT ROWID
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_RULE_EVENTS (
+                event_id TEXT NOT NULL PRIMARY KEY,
+                rule_id TEXT,
+                rule_revision INTEGER,
+                direction TEXT,
+                source_type TEXT NOT NULL,
+                symbol TEXT NOT NULL,
+                timeframe TEXT NOT NULL,
+                trigger_ts_ms INTEGER NOT NULL,
+                recording_status TEXT NOT NULL,
+                payload_json TEXT NOT NULL
+            ) WITHOUT ROWID
+            """.trimIndent()
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS idx_re_sym_tf_ts ON $TABLE_RULE_EVENTS (symbol, timeframe, trigger_ts_ms)"
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_INDEPENDENT (
+                event_id TEXT NOT NULL PRIMARY KEY,
+                symbol TEXT NOT NULL,
+                timeframe TEXT NOT NULL,
+                trigger_ts_ms INTEGER NOT NULL,
+                recording_status TEXT NOT NULL,
+                payload_json TEXT NOT NULL
+            ) WITHOUT ROWID
+            """.trimIndent()
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS idx_ih_sym_tf_ts ON $TABLE_INDEPENDENT (symbol, timeframe, trigger_ts_ms)"
+        )
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        onCreate(db)
+    }
+
+    /**
+     * Marks any orphaned `RUNNING` sessions and `COLLECTING_POST` recordings as `INTERRUPTED`
+     * after app restart or process death.
+     */
+    suspend fun recoverInterruptedOnStartup(nowMs: Long = System.currentTimeMillis()): Int =
+        withContext(Dispatchers.IO) {
+            var count = 0
+            val db = writableDatabase
+            val sessions = ArrayList<HarvestSessionState>()
+            db.rawQuery(
+                "SELECT payload_json FROM $TABLE_SESSIONS WHERE status = ?",
+                arrayOf(HarvestSessionStatus.RUNNING.name)
+            ).use { c ->
+                while (c.moveToNext()) {
+                    runCatching { json.decodeFromString<HarvestSessionState>(c.getString(0)) }
+                        .getOrNull()?.let(sessions::add)
+                }
+            }
+            for (s in sessions) {
+                val fixed = s.copy(
+                    status = HarvestSessionStatus.INTERRUPTED,
+                    updatedAtMs = nowMs,
+                    interruptedReason = "App process stopped before session ended"
+                )
+                upsertSession(fixed)
+                count++
+            }
+            // Mark incomplete post-trigger recordings as INTERRUPTED
+            val events = ArrayList<RecordedTelemetryEvent>()
+            db.rawQuery(
+                "SELECT payload_json FROM $TABLE_RULE_EVENTS WHERE recording_status = ?",
+                arrayOf(RecordingStatus.COLLECTING_POST.name)
+            ).use { c ->
+                while (c.moveToNext()) {
+                    runCatching { json.decodeFromString<RecordedTelemetryEvent>(c.getString(0)) }
+                        .getOrNull()?.let(events::add)
+                }
+            }
+            for (e in events) {
+                upsertRuleEvent(e.copy(recordingStatus = RecordingStatus.INTERRUPTED))
+            }
+            count
+        }
+
+    suspend fun upsertSession(session: HarvestSessionState) = withContext(Dispatchers.IO) {
+        val stmt = writableDatabase.compileStatement(
+            "INSERT OR REPLACE INTO $TABLE_SESSIONS (session_id, mode, status, updated_at_ms, payload_json) VALUES (?, ?, ?, ?, ?)"
+        )
+        stmt.bindString(1, session.sessionId)
+        stmt.bindString(2, session.mode.name)
+        stmt.bindString(3, session.status.name)
+        stmt.bindLong(4, session.updatedAtMs)
+        stmt.bindString(5, json.encodeToString(session))
+        stmt.executeInsert()
+        stmt.close()
+    }
+
+    suspend fun listSessions(): List<HarvestSessionState> = withContext(Dispatchers.IO) {
+        val out = ArrayList<HarvestSessionState>()
+        readableDatabase.rawQuery(
+            "SELECT payload_json FROM $TABLE_SESSIONS ORDER BY updated_at_ms DESC LIMIT 50",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                runCatching { json.decodeFromString<HarvestSessionState>(c.getString(0)) }
+                    .getOrNull()?.let(out::add)
+            }
+        }
+        out
+    }
+
+    suspend fun upsertRuleEvent(event: RecordedTelemetryEvent) = withContext(Dispatchers.IO) {
+        val stmt = writableDatabase.compileStatement(
+            """
+            INSERT OR REPLACE INTO $TABLE_RULE_EVENTS (
+                event_id, rule_id, rule_revision, direction, source_type,
+                symbol, timeframe, trigger_ts_ms, recording_status, payload_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """.trimIndent()
+        )
+        stmt.bindString(1, event.eventId)
+        if (event.ruleId != null) stmt.bindString(2, event.ruleId) else stmt.bindNull(2)
+        if (event.ruleRevision != null) stmt.bindLong(3, event.ruleRevision.toLong()) else stmt.bindNull(3)
+        if (event.direction != null) stmt.bindString(4, event.direction.name) else stmt.bindNull(4)
+        stmt.bindString(5, event.sourceType.name)
+        stmt.bindString(6, event.symbol)
+        stmt.bindString(7, event.timeframe.apiValue)
+        stmt.bindLong(8, event.triggerTimestampMs)
+        stmt.bindString(9, event.recordingStatus.name)
+        stmt.bindString(10, json.encodeToString(event))
+        stmt.executeInsert()
+        stmt.close()
+    }
+
+    suspend fun upsertIndependentObs(event: RecordedTelemetryEvent) = withContext(Dispatchers.IO) {
+        val stmt = writableDatabase.compileStatement(
+            """
+            INSERT OR IGNORE INTO $TABLE_INDEPENDENT (
+                event_id, symbol, timeframe, trigger_ts_ms, recording_status, payload_json
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """.trimIndent()
+        )
+        stmt.bindString(1, event.eventId)
+        stmt.bindString(2, event.symbol)
+        stmt.bindString(3, event.timeframe.apiValue)
+        stmt.bindLong(4, event.triggerTimestampMs)
+        stmt.bindString(5, event.recordingStatus.name)
+        stmt.bindString(6, json.encodeToString(event))
+        stmt.executeInsert()
+        stmt.close()
+    }
+
+    suspend fun listRuleEvents(
+        symbol: String? = null,
+        timeframe: Timeframe? = null,
+        ruleId: String? = null,
+        direction: RuleDirection? = null,
+        sourceType: ObservationSourceType? = null,
+        recordingStatus: RecordingStatus? = null,
+        startMs: Long? = null,
+        endMs: Long? = null,
+        limit: Int = 250
+    ): List<RecordedTelemetryEvent> = withContext(Dispatchers.IO) {
+        val clauses = ArrayList<String>()
+        val args = ArrayList<String>()
+        if (!symbol.isNullOrBlank()) { clauses.add("symbol = ?"); args.add(symbol.trim().uppercase()) }
+        if (timeframe != null) { clauses.add("timeframe = ?"); args.add(timeframe.apiValue) }
+        if (!ruleId.isNullOrBlank()) { clauses.add("rule_id = ?"); args.add(ruleId) }
+        if (direction != null) { clauses.add("direction = ?"); args.add(direction.name) }
+        if (sourceType != null) { clauses.add("source_type = ?"); args.add(sourceType.name) }
+        if (recordingStatus != null) { clauses.add("recording_status = ?"); args.add(recordingStatus.name) }
+        if (startMs != null) { clauses.add("trigger_ts_ms >= ?"); args.add(startMs.toString()) }
+        if (endMs != null) { clauses.add("trigger_ts_ms <= ?"); args.add(endMs.toString()) }
+        val where = if (clauses.isEmpty()) "" else "WHERE " + clauses.joinToString(" AND ")
+        args.add(limit.coerceIn(1, 1_000).toString())
+        val out = ArrayList<RecordedTelemetryEvent>()
+        readableDatabase.rawQuery(
+            "SELECT payload_json FROM $TABLE_RULE_EVENTS $where ORDER BY trigger_ts_ms DESC LIMIT ?",
+            args.toTypedArray()
+        ).use { c ->
+            while (c.moveToNext()) {
+                runCatching { json.decodeFromString<RecordedTelemetryEvent>(c.getString(0)) }
+                    .getOrNull()?.let(out::add)
+            }
+        }
+        out
+    }
+
+    suspend fun listIndependentObs(
+        symbol: String? = null,
+        timeframe: Timeframe? = null,
+        startMs: Long? = null,
+        endMs: Long? = null,
+        limit: Int = 250
+    ): List<RecordedTelemetryEvent> = withContext(Dispatchers.IO) {
+        val clauses = ArrayList<String>()
+        val args = ArrayList<String>()
+        if (!symbol.isNullOrBlank()) { clauses.add("symbol = ?"); args.add(symbol.trim().uppercase()) }
+        if (timeframe != null) { clauses.add("timeframe = ?"); args.add(timeframe.apiValue) }
+        if (startMs != null) { clauses.add("trigger_ts_ms >= ?"); args.add(startMs.toString()) }
+        if (endMs != null) { clauses.add("trigger_ts_ms <= ?"); args.add(endMs.toString()) }
+        val where = if (clauses.isEmpty()) "" else "WHERE " + clauses.joinToString(" AND ")
+        args.add(limit.coerceIn(1, 1_000).toString())
+        val out = ArrayList<RecordedTelemetryEvent>()
+        readableDatabase.rawQuery(
+            "SELECT payload_json FROM $TABLE_INDEPENDENT $where ORDER BY trigger_ts_ms DESC LIMIT ?",
+            args.toTypedArray()
+        ).use { c ->
+            while (c.moveToNext()) {
+                runCatching { json.decodeFromString<RecordedTelemetryEvent>(c.getString(0)) }
+                    .getOrNull()?.let(out::add)
+            }
+        }
+        out
+    }
+
+    /** Retention pruning STRICTLY targets `independent_harvest_obs` — never touches rule events or Scanner imports. */
+    suspend fun pruneIndependentOlderThan(cutoffMs: Long): Int = withContext(Dispatchers.IO) {
+        writableDatabase.delete(TABLE_INDEPENDENT, "trigger_ts_ms < ?", arrayOf(cutoffMs.toString()))
+    }
+
+    suspend fun getStorageStats(): HarvesterStorageStats = withContext(Dispatchers.IO) {
+        val reCnt = readableDatabase.rawQuery("SELECT COUNT(*) FROM $TABLE_RULE_EVENTS", null)
+            .use { if (it.moveToFirst()) it.getInt(0) else 0 }
+        val ihCnt = readableDatabase.rawQuery("SELECT COUNT(*) FROM $TABLE_INDEPENDENT", null)
+            .use { if (it.moveToFirst()) it.getInt(0) else 0 }
+        val sCnt = readableDatabase.rawQuery("SELECT COUNT(*) FROM $TABLE_SESSIONS", null)
+            .use { if (it.moveToFirst()) it.getInt(0) else 0 }
+        val dbFile: File = context.getDatabasePath(DB_NAME)
+        HarvesterStorageStats(reCnt, ihCnt, sCnt, if (dbFile.exists()) dbFile.length() else 0L)
+    }
+
+    /** Streaming RFC-4180 CSV export — never loads the entire DB into memory. */
+    suspend fun exportEventsCsv(out: OutputStream): Int = withContext(Dispatchers.IO) {
+        var rows = 0
+        BufferedWriter(OutputStreamWriter(out, Charsets.UTF_8)).use { w ->
+            w.write("eventId,sourceType,ruleId,ruleRevision,direction,symbol,timeframe,triggerTsMs,barOpenTimeMs,isClosed,configTag,availability,recordingStatus,missingFields,payloadJson\n")
+            for (table in listOf(TABLE_RULE_EVENTS, TABLE_INDEPENDENT)) {
+                readableDatabase.rawQuery(
+                    "SELECT payload_json FROM $table ORDER BY trigger_ts_ms ASC",
+                    null
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val rawJson = c.getString(0)
+                        val e = runCatching { json.decodeFromString<RecordedTelemetryEvent>(rawJson) }.getOrNull() ?: continue
+                        w.write(
+                            listOf(
+                                e.eventId,
+                                e.sourceType.label,
+                                e.ruleId.orEmpty(),
+                                e.ruleRevision?.toString().orEmpty(),
+                                e.direction?.label.orEmpty(),
+                                e.symbol,
+                                e.timeframe.apiValue,
+                                e.triggerTimestampMs.toString(),
+                                e.barOpenTimeMs.toString(),
+                                e.isClosed.toString(),
+                                e.configTag,
+                                e.availability.label,
+                                e.recordingStatus.label,
+                                e.missingFields.joinToString("|"),
+                                rawJson
+                            ).joinToString(",") { csvEscape(it) }
+                        )
+                        w.write("\n")
+                        rows++
+                    }
+                }
+            }
+            w.flush()
+        }
+        rows
+    }
+
+    /** Streaming NDJSON/JSON array export — never loads the entire DB into memory. */
+    suspend fun exportEventsJson(out: OutputStream): Int = withContext(Dispatchers.IO) {
+        var rows = 0
+        BufferedWriter(OutputStreamWriter(out, Charsets.UTF_8)).use { w ->
+            w.write("[\n")
+            for (table in listOf(TABLE_RULE_EVENTS, TABLE_INDEPENDENT)) {
+                readableDatabase.rawQuery(
+                    "SELECT payload_json FROM $table ORDER BY trigger_ts_ms ASC",
+                    null
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val rawJson = c.getString(0)
+                        if (rows > 0) w.write(",\n")
+                        w.write(rawJson)
+                        rows++
+                    }
+                }
+            }
+            w.write("\n]\n")
+            w.flush()
+        }
+        rows
+    }
+
+    private fun csvEscape(value: String): String =
+        if (value.any { it == ',' || it == '"' || it == '\n' || it == '\r' }) {
+            "\"" + value.replace("\"", "\"\"") + "\""
+        } else value
+}

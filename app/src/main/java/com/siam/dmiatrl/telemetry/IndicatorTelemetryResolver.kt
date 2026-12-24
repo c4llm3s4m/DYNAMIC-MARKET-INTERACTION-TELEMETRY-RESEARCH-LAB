@@ -2,23 +2,18 @@ package com.siam.dmiatrl.telemetry
 
 import com.siam.dmiatrl.data.model.Candle
 import com.siam.dmiatrl.data.model.Timeframe
-import com.siam.dmiatrl.indicator.ravv.RavvBarOutput
 import com.siam.dmiatrl.indicator.rit.RawIntensityBarOutput
 import com.siam.dmiatrl.indicator.tsi.TsiBarOutput
-
 import java.security.MessageDigest
 
 /**
- * Extracts verified, strictly namespaced DMIATRL indicator values at a single exact
- * candle `openTimeMs`. Unavailable values are omitted (never coerced to 0).
+ * Extracts verified, strictly namespaced research telemetry values (TSI V1 & RIT VALT V1)
+ * at a single exact candle `openTimeMs`. Unavailable values are omitted (never coerced to 0).
+ *
+ * NOTE: RAVV V1.2 is cosmetic/visual only and is strictly excluded from telemetry & rules.
  */
 object IndicatorTelemetryResolver {
 
-    /**
-     * Deterministic observation identity preserving distinct source classifications,
-     * closed-vs-live state, methodologies, OHLCV, and OI alignment — while deduplicating
-     * repeated saves of the exact same observation.
-     */
     fun computeChartSnapshotId(
         symbol: String,
         timeframe: Timeframe,
@@ -43,7 +38,6 @@ object IndicatorTelemetryResolver {
         symbol: String,
         timeframe: Timeframe,
         candle: Candle,
-        ravvBar: RavvBarOutput?,
         tsiBar: TsiBarOutput?,
         ritBar: RawIntensityBarOutput?,
         capturedAtMs: Long = System.currentTimeMillis(),
@@ -60,7 +54,6 @@ object IndicatorTelemetryResolver {
             symbol = cleanSym,
             timeframe = timeframe,
             openTimeMs = candle.openTimeMs,
-            ravvBar = ravvBar,
             tsiBar = tsiBar,
             ritBar = ritBar
         )
@@ -74,8 +67,6 @@ object IndicatorTelemetryResolver {
         val oiTs = tsiBar?.takeIf { it.openTimeMs == candle.openTimeMs }?.oiSourceTimestampMs
 
         val missing = ArrayList<String>()
-        if (!ind.hasValue("dmiatrl.ravv.adx")) missing.add("RAVV ADX")
-        if (!ind.hasValue("dmiatrl.ravv.vwap")) missing.add("RAVV VWAP (inactive/warmup)")
         if (!ind.hasValue("dmiatrl.tsi.tsi")) missing.add("TSI (OI unavailable/warmup)")
         if (!ind.hasValue("dmiatrl.rit.rawMovePct")) missing.add("RIT")
         if (oiContracts == null) missing.add("OI (${oiStatusLabel ?: "unavailable"})")
@@ -132,7 +123,6 @@ object IndicatorTelemetryResolver {
         symbol: String,
         timeframe: Timeframe,
         openTimeMs: Long,
-        ravvBar: RavvBarOutput?,
         tsiBar: TsiBarOutput?,
         ritBar: RawIntensityBarOutput?
     ): IndicatorBarSnapshot {
@@ -141,23 +131,6 @@ object IndicatorTelemetryResolver {
         val bools = LinkedHashMap<String, Boolean>()
         val tags = LinkedHashMap<String, String>()
         var isClosed = true
-
-        if (ravvBar != null && ravvBar.openTimeMs == openTimeMs) {
-            isClosed = isClosed && ravvBar.isClosed
-            tags[TelemetryFieldNamespace.RAVV.prefix] = TelemetryFieldCatalog.RAVV_METHODOLOGY
-            ravvBar.adx?.takeIf { it.isFinite() }?.let { nums["dmiatrl.ravv.adx"] = it }
-            ravvBar.plusDi?.takeIf { it.isFinite() }?.let { nums["dmiatrl.ravv.plusDi"] = it }
-            ravvBar.minusDi?.takeIf { it.isFinite() }?.let { nums["dmiatrl.ravv.minusDi"] = it }
-            ravvBar.vwap?.takeIf { it.isFinite() }?.let { nums["dmiatrl.ravv.vwap"] = it }
-            ravvBar.deviation?.takeIf { it.isFinite() }?.let { nums["dmiatrl.ravv.deviation"] = it }
-            ravvBar.upper1?.takeIf { it.isFinite() }?.let { nums["dmiatrl.ravv.upper1"] = it }
-            ravvBar.upper2?.takeIf { it.isFinite() }?.let { nums["dmiatrl.ravv.upper2"] = it }
-            ravvBar.upper3?.takeIf { it.isFinite() }?.let { nums["dmiatrl.ravv.upper3"] = it }
-            ravvBar.lower1?.takeIf { it.isFinite() }?.let { nums["dmiatrl.ravv.lower1"] = it }
-            ravvBar.lower2?.takeIf { it.isFinite() }?.let { nums["dmiatrl.ravv.lower2"] = it }
-            ravvBar.lower3?.takeIf { it.isFinite() }?.let { nums["dmiatrl.ravv.lower3"] = it }
-            bools["dmiatrl.ravv.trendActive"] = ravvBar.trendActive
-        }
 
         if (tsiBar != null && tsiBar.openTimeMs == openTimeMs) {
             isClosed = isClosed && tsiBar.isClosed

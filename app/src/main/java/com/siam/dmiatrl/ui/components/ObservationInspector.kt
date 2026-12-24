@@ -63,7 +63,9 @@ fun ObservationInspector(
     alignedOiContracts: Double? = null,
     oiStatusLabel: String? = null,
     fullTelemetry: FullTelemetryState? = null,
-    onSaveSnapshot: (() -> Unit)? = null
+    onSaveSnapshot: (() -> Unit)? = null,
+    onCreateRule: (() -> Unit)? = null,
+    onInspectHistory: (() -> Unit)? = null
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -179,27 +181,23 @@ fun ObservationInspector(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                val adx = indicatorSnapshot?.getNumeric("dmiatrl.ravv.adx")
-                                    ?.let { String.format(Locale.US, "%.1f", it) } ?: "N/A"
-                                val vwap = indicatorSnapshot?.getNumeric("dmiatrl.ravv.vwap")
-                                    ?.let { FormatUtils.formatPrice(it, pricePrecision) } ?: "N/A"
                                 val tsi = indicatorSnapshot?.getNumeric("dmiatrl.tsi.tsi")
                                     ?.let { String.format(Locale.US, "%.1f%%", it) } ?: "N/A"
+                                val tsiStatus = indicatorSnapshot?.getEnum("dmiatrl.tsi.status") ?: ""
                                 val rit = indicatorSnapshot?.getNumeric("dmiatrl.rit.rawMovePct")
                                     ?.let { String.format(Locale.US, "%.2f%%", it) } ?: "N/A"
                                 val ritSig = indicatorSnapshot?.getEnum("dmiatrl.rit.signal") ?: ""
-                                MetricCell("RAVV ADX", adx)
-                                MetricCell("RAVV VWAP", vwap)
-                                MetricCell("TSI", tsi)
+                                MetricCell("TSI", if (tsiStatus.isNotEmpty() && tsi != "N/A") "$tsi $tsiStatus" else tsi)
                                 MetricCell("RIT", if (ritSig.isNotEmpty() && ritSig != "NORMAL" && ritSig != "N/A") "$rit $ritSig" else rit)
+                                val oiText = alignedOiContracts?.let { FormatUtils.formatVolume(it) }
+                                    ?: (oiStatusLabel ?: "N/A")
+                                MetricCell("OI", oiText, valueColor = if (alignedOiContracts != null) MaterialTheme.colorScheme.onSurface else WarnAmber)
                             }
                             Spacer(modifier = Modifier.height(6.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                val oiText = alignedOiContracts?.let { FormatUtils.formatVolume(it) }
-                                    ?: (oiStatusLabel ?: "N/A")
                                 val scannerText = if (matchingScannerSnapshot != null) {
                                     val st = matchingScannerSnapshot.getEnum("scanner.confirmedStage") ?: "—"
                                     val fl = matchingScannerSnapshot.getEnum("scanner.ofActiveRegime") ?: "—"
@@ -207,8 +205,12 @@ fun ObservationInspector(
                                 } else {
                                     "NO DATA (not imported)"
                                 }
-                                MetricCell("OI", oiText, valueColor = if (alignedOiContracts != null) MaterialTheme.colorScheme.onSurface else WarnAmber)
                                 MetricCell("Scanner CSV", scannerText, valueColor = if (matchingScannerSnapshot != null) BullGreen else MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    text = "RAVV is visual-only (excluded)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                             if (fullTelemetry != null) {
                                 Spacer(modifier = Modifier.height(6.dp))
@@ -221,29 +223,46 @@ fun ObservationInspector(
                             }
                         }
 
-                        if (onSaveSnapshot != null && selection !is ChartSelection.PriceSelection) {
+                        if (onSaveSnapshot != null || onCreateRule != null || onInspectHistory != null) {
                             Spacer(modifier = Modifier.height(10.dp))
                             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
                             Spacer(modifier = Modifier.height(8.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                val av = telemetryAvailability ?: TelemetryAvailability.NO_DATA
-                                val avColor = when (av) {
-                                    TelemetryAvailability.AVAILABLE -> BullGreen
-                                    TelemetryAvailability.PARTIAL -> WarnAmber
-                                    TelemetryAvailability.STALE -> WarnAmber
-                                    TelemetryAvailability.NO_DATA -> MaterialTheme.colorScheme.onSurfaceVariant
+                                if (selection !is ChartSelection.PriceSelection) {
+                                    val av = telemetryAvailability ?: TelemetryAvailability.NO_DATA
+                                    val avColor = when (av) {
+                                        TelemetryAvailability.AVAILABLE -> BullGreen
+                                        TelemetryAvailability.PARTIAL -> WarnAmber
+                                        TelemetryAvailability.STALE -> WarnAmber
+                                        TelemetryAvailability.NO_DATA -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                    Text(
+                                        text = av.label,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = avColor,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                } else {
+                                    Spacer(modifier = Modifier.weight(1f))
                                 }
-                                Text(
-                                    text = av.label,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = avColor
-                                )
-                                OutlinedButton(onClick = onSaveSnapshot) {
-                                    Text("Save Observation", style = MaterialTheme.typography.labelSmall)
+                                if (onCreateRule != null) {
+                                    OutlinedButton(onClick = onCreateRule) {
+                                        Text("Create Rule", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                                if (onSaveSnapshot != null && selection !is ChartSelection.PriceSelection) {
+                                    OutlinedButton(onClick = onSaveSnapshot) {
+                                        Text("Save Obs", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                                if (onInspectHistory != null) {
+                                    OutlinedButton(onClick = onInspectHistory) {
+                                        Text("History", style = MaterialTheme.typography.labelSmall)
+                                    }
                                 }
                             }
                         }

@@ -1,6 +1,5 @@
 package com.siam.dmiatrl.telemetry
 
-import com.siam.dmiatrl.telemetry.TelemetryFieldNamespace.RAVV
 import com.siam.dmiatrl.telemetry.TelemetryFieldNamespace.RIT
 import com.siam.dmiatrl.telemetry.TelemetryFieldNamespace.SCANNER
 import com.siam.dmiatrl.telemetry.TelemetryFieldNamespace.TSI
@@ -13,21 +12,18 @@ import com.siam.dmiatrl.telemetry.TelemetryFieldType.ENUM
 import com.siam.dmiatrl.telemetry.TelemetryFieldType.NUMBER
 
 /**
- * Single source of truth for verified, namespaced telemetry and chart-indicator fields.
+ * Single source of truth for verified, namespaced telemetry and research-indicator fields.
  *
- * Column names, types, units, timing classes, and enum literals match
- * `perpradar_telemetry_reference.md` (ML Harvest CSV schema v4, 187 columns).
+ * NOTE: RAVV V1.2 is cosmetic/visual only and is strictly excluded from telemetry & rules.
  *
  * Namespaces prevent round-trip collisions:
- * - `scanner.*`      — PerpRadarScanner ML Harvest CSV v4 & Rule DSL fields
- * - `dmiatrl.ravv.*` — DMIATRL RAVV V1.2 indicator output
- * - `dmiatrl.tsi.*`  — DMIATRL TSI V1 (research-safe path) indicator output
- * - `dmiatrl.rit.*`  — DMIATRL Raw Intensity Tracker (VALT Style) indicator output
+ * - `scanner.*`      — PerpRadarScanner ML Harvest CSV v4 & Cards 1–9 telemetry
+ * - `dmiatrl.tsi.*`  — DMIATRL TSI V1 (research-safe path) output
+ * - `dmiatrl.rit.*`  — DMIATRL Raw Intensity Tracker (VALT Style) output
  */
 object TelemetryFieldCatalog {
 
     const val SCANNER_METHODOLOGY_V5 = "V5-ClosedBar-Harvest-v1"
-    const val RAVV_METHODOLOGY = "RAVV-V1.2"
     const val TSI_METHODOLOGY = "TSI-V1-ResearchSafe"
     const val RIT_METHODOLOGY = "RIT-VALT-V1"
 
@@ -225,21 +221,8 @@ object TelemetryFieldCatalog {
         unsupported("scanner.dslOnly.IS_CLEAN_BULL", "Clean Early Bull Checklist", "Checklist boolean absent from ML Harvest CSV v4."),
         unsupported("scanner.dslOnly.IS_CLEAN_BEAR", "Clean Early Bear Checklist", "Checklist boolean absent from ML Harvest CSV v4."),
 
-        // ==================== DMIATRL: RAVV V1.2 (INDICATOR_BAR) ====================
-        TelemetryFieldDef("dmiatrl.ravv.adx", "RAVV ADX", "DMIATRL · RAVV V1.2", RAVV, NUMBER, INDICATOR_BAR, "pts", minValue = 0.0, maxValue = 100.0, sliderStep = 1.0, isSliderSuitable = true, methodologyTag = RAVV_METHODOLOGY),
-        TelemetryFieldDef("dmiatrl.ravv.plusDi", "RAVV +DI", "DMIATRL · RAVV V1.2", RAVV, NUMBER, INDICATOR_BAR, "pts", minValue = 0.0, maxValue = 100.0, sliderStep = 1.0, isSliderSuitable = true, methodologyTag = RAVV_METHODOLOGY),
-        TelemetryFieldDef("dmiatrl.ravv.minusDi", "RAVV -DI", "DMIATRL · RAVV V1.2", RAVV, NUMBER, INDICATOR_BAR, "pts", minValue = 0.0, maxValue = 100.0, sliderStep = 1.0, isSliderSuitable = true, methodologyTag = RAVV_METHODOLOGY),
-        TelemetryFieldDef("dmiatrl.ravv.vwap", "RAVV Anchored VWAP", "DMIATRL · RAVV V1.2", RAVV, NUMBER, INDICATOR_BAR, "quote", methodologyTag = RAVV_METHODOLOGY),
-        TelemetryFieldDef("dmiatrl.ravv.deviation", "RAVV Std Deviation", "DMIATRL · RAVV V1.2", RAVV, NUMBER, INDICATOR_BAR, "quote", methodologyTag = RAVV_METHODOLOGY),
-        TelemetryFieldDef("dmiatrl.ravv.upper1", "RAVV Upper 1", "DMIATRL · RAVV V1.2", RAVV, NUMBER, INDICATOR_BAR, "quote", methodologyTag = RAVV_METHODOLOGY),
-        TelemetryFieldDef("dmiatrl.ravv.upper2", "RAVV Upper 2", "DMIATRL · RAVV V1.2", RAVV, NUMBER, INDICATOR_BAR, "quote", methodologyTag = RAVV_METHODOLOGY),
-        TelemetryFieldDef("dmiatrl.ravv.upper3", "RAVV Upper 3", "DMIATRL · RAVV V1.2", RAVV, NUMBER, INDICATOR_BAR, "quote", methodologyTag = RAVV_METHODOLOGY),
-        TelemetryFieldDef("dmiatrl.ravv.lower1", "RAVV Lower 1", "DMIATRL · RAVV V1.2", RAVV, NUMBER, INDICATOR_BAR, "quote", methodologyTag = RAVV_METHODOLOGY),
-        TelemetryFieldDef("dmiatrl.ravv.lower2", "RAVV Lower 2", "DMIATRL · RAVV V1.2", RAVV, NUMBER, INDICATOR_BAR, "quote", methodologyTag = RAVV_METHODOLOGY),
-        TelemetryFieldDef("dmiatrl.ravv.lower3", "RAVV Lower 3", "DMIATRL · RAVV V1.2", RAVV, NUMBER, INDICATOR_BAR, "quote", methodologyTag = RAVV_METHODOLOGY),
-        TelemetryFieldDef("dmiatrl.ravv.trendActive", "RAVV Trend Active", "DMIATRL · RAVV V1.2", RAVV, BOOLEAN, INDICATOR_BAR, methodologyTag = RAVV_METHODOLOGY),
-
         // ==================== DMIATRL: TSI V1 (INDICATOR_BAR) ====================
+        // (RAVV is cosmetic/visual only and is intentionally excluded from telemetry/rules.)
         TelemetryFieldDef("dmiatrl.tsi.tsi", "TSI Final", "DMIATRL · TSI V1", TSI, NUMBER, INDICATOR_BAR, "%", minValue = 0.0, maxValue = 100.0, sliderStep = 1.0, isSliderSuitable = true, methodologyTag = TSI_METHODOLOGY),
         TelemetryFieldDef("dmiatrl.tsi.tsiRaw", "TSI Raw", "DMIATRL · TSI V1", TSI, NUMBER, INDICATOR_BAR, "%", minValue = 0.0, maxValue = 100.0, sliderStep = 1.0, isSliderSuitable = true, methodologyTag = TSI_METHODOLOGY),
         TelemetryFieldDef("dmiatrl.tsi.rawMovePct", "TSI Raw Move %", "DMIATRL · TSI V1", TSI, NUMBER, INDICATOR_BAR, "%", methodologyTag = TSI_METHODOLOGY),

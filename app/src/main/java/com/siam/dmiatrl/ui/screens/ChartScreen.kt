@@ -66,13 +66,19 @@ import com.siam.dmiatrl.chart.selection.ChartToolMode
 import com.siam.dmiatrl.data.model.ConnectionState
 import com.siam.dmiatrl.data.model.DataFreshness
 import com.siam.dmiatrl.data.model.Timeframe
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.ui.platform.LocalContext
 import com.siam.dmiatrl.ui.components.ObservationInspector
 import com.siam.dmiatrl.ui.components.RavvSettingsSheet
 import com.siam.dmiatrl.ui.components.RawIntensitySettingsSheet
 import com.siam.dmiatrl.ui.components.SymbolSearchSheet
 import com.siam.dmiatrl.ui.components.TelemetryLabSheet
 import com.siam.dmiatrl.ui.components.TsiSettingsSheet
+import com.siam.dmiatrl.ui.rules.RuleStudioSheet
+import com.siam.dmiatrl.ui.rules.RuleStudioTab
 import com.siam.dmiatrl.ui.theme.BearRed
 import com.siam.dmiatrl.ui.theme.BullGreen
 import com.siam.dmiatrl.ui.theme.TabularNumStyle
@@ -100,12 +106,54 @@ fun ChartScreen(viewModel: ChartViewModel) {
     val telemetryConfig by viewModel.telemetryConfig.collectAsStateWithLifecycle()
     val fullTelemetry by viewModel.fullTelemetry.collectAsStateWithLifecycle()
 
+    // Integrated Rule Studio & Harvester flows
+    val savedRules by viewModel.savedRules.collectAsStateWithLifecycle()
+    val scannerHistory by viewModel.telemetryHistory.collectAsStateWithLifecycle()
+    val chartSnapshots by viewModel.chartSnapshots.collectAsStateWithLifecycle()
+    val ruleEvents by viewModel.ruleEvents.collectAsStateWithLifecycle()
+    val independentObs by viewModel.independentObs.collectAsStateWithLifecycle()
+    val harvestSessions by viewModel.harvestSessions.collectAsStateWithLifecycle()
+    val harvesterStorageStats by viewModel.harvesterStorageStats.collectAsStateWithLifecycle()
+    val harvesterNotice by viewModel.harvesterNotice.collectAsStateWithLifecycle()
+    val filterBySymTf by viewModel.filterHistoryBySymbolTf.collectAsStateWithLifecycle()
+    val dateFilterDays by viewModel.historyDateFilterDays.collectAsStateWithLifecycle()
+    val importProgress by viewModel.importProgress.collectAsStateWithLifecycle()
+    val lastImportSummary by viewModel.lastImportSummary.collectAsStateWithLifecycle()
+
+    val context = LocalContext.current
     val scrollController = remember { ChartScrollController() }
     var showSymbolSheet by remember { mutableStateOf(false) }
     var showRavvSheet by remember { mutableStateOf(false) }
     var showTsiSheet by remember { mutableStateOf(false) }
     var showRitSheet by remember { mutableStateOf(false) }
     var showTelemetryLab by remember { mutableStateOf(false) }
+    var ruleStudioOpenTab by remember { mutableStateOf<RuleStudioTab?>(null) }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val stream = context.contentResolver.openInputStream(uri)
+            if (stream != null) {
+                val name = uri.lastPathSegment?.substringAfterLast('/') ?: "import.csv"
+                viewModel.importTelemetryStream(stream, name)
+            }
+        }
+    }
+    val exportCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null) {
+            context.contentResolver.openOutputStream(uri)?.let { viewModel.exportHarvesterCsv(it) }
+        }
+    }
+    val exportJsonLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            context.contentResolver.openOutputStream(uri)?.let { viewModel.exportHarvesterJson(it) }
+        }
+    }
 
     // Light 1s ticker strictly for freshness age text (does not touch chart WebView)
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -139,6 +187,10 @@ fun ChartScreen(viewModel: ChartViewModel) {
             nowMs = nowMs,
             isDarkTheme = chrome.isDarkTheme,
             onOpenSymbolPicker = { showSymbolSheet = true },
+            onOpenRuleStudio = {
+                viewModel.refreshRulesAndHarvester()
+                ruleStudioOpenTab = RuleStudioTab.CREATE
+            },
             onOpenTelemetryLab = { showTelemetryLab = true },
             onToggleTheme = { viewModel.toggleTheme() },
             onRefresh = { viewModel.refresh() }
@@ -346,7 +398,15 @@ fun ChartScreen(viewModel: ChartViewModel) {
             alignedOiContracts = selTsiBar?.alignedOiContracts,
             oiStatusLabel = oiStatusLabel,
             fullTelemetry = fullTelemetry,
-            onSaveSnapshot = { viewModel.saveActiveSelectionObservation() }
+            onSaveSnapshot = { viewModel.saveActiveSelectionObservation() },
+            onCreateRule = {
+                viewModel.refreshRulesAndHarvester()
+                ruleStudioOpenTab = RuleStudioTab.CREATE
+            },
+            onInspectHistory = {
+                viewModel.refreshRulesAndHarvester()
+                ruleStudioOpenTab = RuleStudioTab.HISTORY
+            }
         )
     }
 
@@ -397,6 +457,50 @@ fun ChartScreen(viewModel: ChartViewModel) {
             onDismiss = { showTelemetryLab = false }
         )
     }
+
+    val openTab = ruleStudioOpenTab
+    if (openTab != null) {
+        val seedDraft = remember(openTab, chrome.selection, chrome.selectedSymbol, chrome.selectedTimeframe) {
+            viewModel.buildRuleDraftFromSelection()
+        }
+        RuleStudioSheet(
+            initialTab = openTab,
+            initialDraft = seedDraft,
+            currentSymbol = chrome.selectedSymbol,
+            currentTimeframe = chrome.selectedTimeframe,
+            hasLiveTelemetry = fullTelemetry != null,
+            rules = savedRules,
+            scannerHistory = scannerHistory,
+            chartSnapshots = chartSnapshots,
+            ruleEvents = ruleEvents,
+            independentObs = independentObs,
+            sessions = harvestSessions,
+            storageStats = harvesterStorageStats,
+            harvesterNotice = harvesterNotice,
+            filterBySymTf = filterBySymTf,
+            dateFilterDays = dateFilterDays,
+            importProgress = importProgress,
+            lastImportSummary = lastImportSummary,
+            onSaveRule = { rule, allowUpdate -> viewModel.saveRule(rule, allowUpdate) },
+            onToggleRuleEnabled = { id, en -> viewModel.setRuleEnabled(id, en) },
+            onDuplicateRule = { id -> viewModel.duplicateRule(id) },
+            onDeleteRule = { id -> viewModel.deleteRule(id) },
+            onLoadRevisions = { id -> viewModel.loadRuleRevisions(id) },
+            onCaptureNow = { viewModel.captureNow() },
+            onStartCaptureWhen = { r, s, t, c -> viewModel.startCaptureWhen(r, s, t, c) },
+            onStartIndependent = { s, t, c -> viewModel.startIndependentHarvest(s, t, c) },
+            onStopSession = { id -> viewModel.stopHarvestSession(id) },
+            onPruneIndependent = { days -> viewModel.pruneIndependentHarvest(days) },
+            onExportCsv = { exportCsvLauncher.launch("dmiatrl_harvester_export.csv") },
+            onExportJson = { exportJsonLauncher.launch("dmiatrl_harvester_export.json") },
+            onToggleSymTf = { viewModel.toggleHistoryFilterSymbolTf() },
+            onSetDateFilterDays = { viewModel.setHistoryDateFilterDays(it) },
+            onImportCsvZip = {
+                importLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "application/zip", "*/*"))
+            },
+            onDismiss = { ruleStudioOpenTab = null }
+        )
+    }
 }
 
 @Composable
@@ -410,6 +514,7 @@ private fun TopChartHeader(
     nowMs: Long,
     isDarkTheme: Boolean,
     onOpenSymbolPicker: () -> Unit,
+    onOpenRuleStudio: () -> Unit,
     onOpenTelemetryLab: () -> Unit,
     onToggleTheme: () -> Unit,
     onRefresh: () -> Unit
@@ -438,6 +543,14 @@ private fun TopChartHeader(
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     FreshnessPill(freshness = freshness, nowMs = nowMs)
+                    IconButton(onClick = onOpenRuleStudio, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.Tune,
+                            contentDescription = "Open Rule Studio",
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     IconButton(onClick = onOpenTelemetryLab, modifier = Modifier.size(34.dp)) {
                         Icon(
                             imageVector = Icons.Default.Analytics,
