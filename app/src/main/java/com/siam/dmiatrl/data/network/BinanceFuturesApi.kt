@@ -154,6 +154,12 @@ class BinanceFuturesApi(
         return BinanceParsers.parseTakerBuySellRatio(body)
     }
 
+    /** Single weight-40 call returning 24h stats for all USD-M Futures symbols. */
+    suspend fun fetch24hTickers(): List<Ticker24hSample> {
+        val body = executeGet("$baseUrl/fapi/v1/ticker/24hr")
+        return BinanceParsers.parse24hTickers(body)
+    }
+
     private suspend fun executeGet(url: String): String {
         rateLimiter.awaitGate()
         return withContext(Dispatchers.IO) {

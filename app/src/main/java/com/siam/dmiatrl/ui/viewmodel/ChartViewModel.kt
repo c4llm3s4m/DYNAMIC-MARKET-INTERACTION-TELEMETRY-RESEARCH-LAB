@@ -225,6 +225,9 @@ class ChartViewModel(
     val harvesterDiskLowWarning: StateFlow<String?> = harvesterCoordinator.diskLowWarning
     val outcomes: StateFlow<List<com.siam.dmiatrl.harvester.TrackedOutcome>> = harvesterCoordinator.outcomes
     val outcomeSummary: StateFlow<com.siam.dmiatrl.harvester.OutcomeSummaryStats> = harvesterCoordinator.outcomeSummary
+    val universeMode: StateFlow<com.siam.dmiatrl.harvester.UniverseMode> = harvesterCoordinator.universeMode
+    val customSymbols: StateFlow<List<String>> = harvesterCoordinator.customSymbols
+    val scanStatus: StateFlow<com.siam.dmiatrl.harvester.ScanStatusSnapshot> = harvesterCoordinator.scanStatus
     val harvesterNotice: StateFlow<String?> = harvesterCoordinator.lastNotice
 
     // Full tunable Card 1–9 + VALT telemetry state
@@ -1224,11 +1227,20 @@ class ChartViewModel(
         }
     }
 
+    fun setUniverseMode(mode: com.siam.dmiatrl.harvester.UniverseMode) {
+        harvesterCoordinator.setUniverseMode(mode)
+    }
+
+    fun setCustomUniverseSymbols(symbols: List<String>) {
+        harvesterCoordinator.setCustomSymbols(symbols)
+    }
+
     fun saveRule(rule: ResearchRule, allowUpdateExisting: Boolean) {
         viewModelScope.launch {
             when (val res = ruleStore.saveRule(rule, allowUpdateExisting)) {
                 is SqliteRuleStore.SaveResult.Saved -> {
                     _chromeState.update { it.copy(statusNotice = "Saved rule '${res.rule.name}' (rev ${res.rule.revision})") }
+                    harvesterCoordinator.syncEnabledRules()
                     refreshRulesAndHarvester()
                 }
                 is SqliteRuleStore.SaveResult.Rejected -> {
@@ -1242,6 +1254,7 @@ class ChartViewModel(
         viewModelScope.launch {
             when (val res = ruleStore.setRuleEnabled(ruleId, enabled)) {
                 is SqliteRuleStore.SaveResult.Saved -> {
+                    harvesterCoordinator.syncEnabledRules()
                     refreshRulesAndHarvester()
                 }
                 is SqliteRuleStore.SaveResult.Rejected -> {
@@ -1261,6 +1274,7 @@ class ChartViewModel(
     fun deleteRule(ruleId: String) {
         viewModelScope.launch {
             ruleStore.deleteRule(ruleId)
+            harvesterCoordinator.syncEnabledRules()
             refreshRulesAndHarvester()
         }
     }
@@ -1270,14 +1284,9 @@ class ChartViewModel(
 
     fun captureNow() {
         val state = _fullTelemetry.value ?: return
-        val window = windowState.value
-        val latest = window.latestCandle
-        val tsiBar = latest?.let { findTsiBarAt(it.openTimeMs) }
-        val ritBar = latest?.let { findRitBarAt(it.openTimeMs) }
+        val latest = windowState.value.latestCandle
         harvesterCoordinator.captureNow(
             state = state,
-            tsiBar = tsiBar,
-            ritBar = ritBar,
             isClosed = latest?.isClosed ?: true
         )
         viewModelScope.launch {
@@ -1629,8 +1638,6 @@ class ChartViewModel(
                 val latest = window.latestCandle
                 harvesterCoordinator.onTelemetryTick(
                     state = state,
-                    tsiBar = latest?.let { findTsiBarAt(it.openTimeMs) },
-                    ritBar = latest?.let { findRitBarAt(it.openTimeMs) },
                     isClosed = latest?.isClosed ?: true
                 )
             }

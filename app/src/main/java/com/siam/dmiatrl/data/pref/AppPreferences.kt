@@ -27,6 +27,8 @@ class AppPreferences(context: Context) {
         private const val KEY_TSI_SETTINGS_JSON = "tsi_settings_json"
         private const val KEY_RIT_SETTINGS_JSON = "rit_settings_json"
         private const val KEY_TELEMETRY_CONFIG_JSON = "telemetry_config_json"
+        private const val KEY_UNIVERSE_MODE = "universe_mode"
+        private const val KEY_CUSTOM_SYMBOLS = "custom_universe_symbols"
         private const val SYMBOLS_TTL_MS = 6L * 3_600_000L
     }
 
@@ -122,5 +124,29 @@ class AppPreferences(context: Context) {
         runCatching { TelemetryConfig.codec.encodeToString(config) }.getOrNull()?.let { encoded ->
             prefs.edit().putString(KEY_TELEMETRY_CONFIG_JSON, encoded).apply()
         }
+    }
+
+    fun getUniverseMode(): com.siam.dmiatrl.harvester.UniverseMode {
+        val raw = prefs.getString(KEY_UNIVERSE_MODE, null)
+            ?: return com.siam.dmiatrl.harvester.UniverseMode.CHART_ONLY
+        return runCatching { com.siam.dmiatrl.harvester.UniverseMode.valueOf(raw) }
+            .getOrElse { com.siam.dmiatrl.harvester.UniverseMode.CHART_ONLY }
+    }
+
+    fun setUniverseMode(mode: com.siam.dmiatrl.harvester.UniverseMode) {
+        prefs.edit().putString(KEY_UNIVERSE_MODE, mode.name).apply()
+    }
+
+    fun getCustomUniverseSymbols(): List<String> =
+        prefs.getString(KEY_CUSTOM_SYMBOLS, "")
+            .orEmpty()
+            .split(",")
+            .map { it.trim().uppercase() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+
+    fun setCustomUniverseSymbols(symbols: List<String>) {
+        val clean = symbols.map { it.trim().uppercase() }.filter { it.isNotEmpty() }.distinct()
+        prefs.edit().putString(KEY_CUSTOM_SYMBOLS, clean.joinToString(",")).apply()
     }
 }

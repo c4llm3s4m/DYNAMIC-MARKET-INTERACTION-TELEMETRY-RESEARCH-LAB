@@ -124,6 +124,9 @@ fun ChartScreen(viewModel: ChartViewModel) {
     val harvesterDiskLowWarning by viewModel.harvesterDiskLowWarning.collectAsStateWithLifecycle()
     val outcomes by viewModel.outcomes.collectAsStateWithLifecycle()
     val outcomeSummary by viewModel.outcomeSummary.collectAsStateWithLifecycle()
+    val universeMode by viewModel.universeMode.collectAsStateWithLifecycle()
+    val customSymbols by viewModel.customSymbols.collectAsStateWithLifecycle()
+    val scanStatus by viewModel.scanStatus.collectAsStateWithLifecycle()
     val harvesterNotice by viewModel.harvesterNotice.collectAsStateWithLifecycle()
     val filterBySymTf by viewModel.filterHistoryBySymbolTf.collectAsStateWithLifecycle()
     val dateFilterDays by viewModel.historyDateFilterDays.collectAsStateWithLifecycle()
@@ -504,6 +507,11 @@ fun ChartScreen(viewModel: ChartViewModel) {
             independentObs = independentObs,
             outcomes = outcomes,
             outcomeSummary = outcomeSummary,
+            universeMode = universeMode,
+            customSymbols = customSymbols,
+            scanStatus = scanStatus,
+            onSetUniverseMode = { viewModel.setUniverseMode(it) },
+            onSetCustomSymbols = { viewModel.setCustomUniverseSymbols(it) },
             sessions = harvestSessions,
             storageStats = harvesterStorageStats,
             skipSnapshots = harvesterSkipSnapshots,

@@ -44,7 +44,14 @@ class DmiatrlApplication : Application() {
             ruleStore = ruleStore,
             store = harvesterStore,
             api = api,
-            configProvider = { prefs.getTelemetryConfig() }
+            configProvider = { prefs.getTelemetryConfig() },
+            initialUniverseMode = prefs.getUniverseMode(),
+            initialCustomSymbols = prefs.getCustomUniverseSymbols(),
+            tradableSymbolsProvider = { prefs.loadCachedSymbols().first.map { it.symbol.uppercase() }.toSet() },
+            onUniversePrefsChanged = { mode, custom ->
+                prefs.setUniverseMode(mode)
+                prefs.setCustomUniverseSymbols(custom)
+            }
         )
     }
 }

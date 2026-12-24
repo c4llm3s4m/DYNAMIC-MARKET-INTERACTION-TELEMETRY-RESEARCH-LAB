@@ -2,6 +2,7 @@ package com.siam.dmiatrl.ui.rules
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
@@ -41,6 +43,8 @@ import com.siam.dmiatrl.harvester.HarvestSessionMode
 import com.siam.dmiatrl.harvester.HarvestSessionState
 import com.siam.dmiatrl.harvester.HarvestSessionStatus
 import com.siam.dmiatrl.harvester.HarvesterStorageStats
+import com.siam.dmiatrl.harvester.ScanStatusSnapshot
+import com.siam.dmiatrl.harvester.UniverseMode
 import com.siam.dmiatrl.rule.ResearchRule
 import com.siam.dmiatrl.rule.RuleSkipSnapshot
 import com.siam.dmiatrl.rule.SavedRuleRecord
@@ -57,6 +61,11 @@ fun HarvestTab(
     rules: List<SavedRuleRecord>,
     sessions: List<HarvestSessionState>,
     storageStats: HarvesterStorageStats,
+    universeMode: UniverseMode = UniverseMode.CHART_ONLY,
+    customSymbols: List<String> = emptyList(),
+    scanStatus: ScanStatusSnapshot = ScanStatusSnapshot(),
+    onSetUniverseMode: (UniverseMode) -> Unit = {},
+    onSetCustomSymbols: (List<String>) -> Unit = {},
     skipSnapshots: Map<String, RuleSkipSnapshot> = emptyMap(),
     diskLowWarning: String? = null,
     lastNotice: String?,
@@ -128,6 +137,73 @@ fun HarvestTab(
                         color = TerminalPalette.Cyan,
                         fontSize = 11.sp,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            }
+        }
+
+        item {
+            // Universe Selector Card (controls global background scan loop)
+            var customInput by remember(customSymbols) { mutableStateOf(customSymbols.joinToString(", ")) }
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = TerminalPalette.CardBg,
+                border = BorderStroke(1.dp, TerminalPalette.Border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("SCAN UNIVERSE", color = TerminalPalette.Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp)
+                        TerminalPill(
+                            text = "${scanStatus.usedWeight1m}/${scanStatus.limit1m} wt",
+                            accent = if (scanStatus.usedWeight1m > 1800) TerminalPalette.Amber else TerminalPalette.Green
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        UniverseMode.entries.forEach { m ->
+                            TerminalFilterPill(
+                                text = m.label,
+                                selected = universeMode == m,
+                                accent = if (m == UniverseMode.CHART_ONLY) TerminalPalette.Blue else TerminalPalette.Cyan,
+                                onClick = { onSetUniverseMode(m) }
+                            )
+                        }
+                    }
+                    if (universeMode == UniverseMode.CUSTOM_SYMBOLS) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = customInput,
+                                onValueChange = { customInput = it },
+                                label = { Text("Pinned symbols (comma-separated)") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TerminalPrimaryButton(
+                                text = "Apply",
+                                onClick = {
+                                    onSetCustomSymbols(
+                                        customInput.split(",").map { it.trim().uppercase() }.filter { it.isNotEmpty() }
+                                    )
+                                }
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Enabled rules auto-scan this universe (single source of truth). Wildcard (All TFs) rules evaluate on chart TF only. PENDING outcomes stay pinned even if outside Top 20.",
+                        color = TerminalPalette.Muted,
+                        fontSize = 10.sp
                     )
                 }
             }

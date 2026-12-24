@@ -321,4 +321,32 @@ object BinanceParsers {
         val lastObj = arr.lastOrNull() as? kotlinx.serialization.json.JsonObject ?: return null
         return lastObj["buySellRatio"]?.jsonPrimitive?.content?.toDoubleOrNull()
     }
+
+    /**
+     * Parses `GET /fapi/v1/ticker/24hr` (weight 40, fetched once per scan cycle).
+     */
+    fun parse24hTickers(body: String): List<Ticker24hSample> {
+        val arr = runCatching { json.parseToJsonElement(body).jsonArray }.getOrNull() ?: return emptyList()
+        val out = ArrayList<Ticker24hSample>(arr.size)
+        for (elem in arr) {
+            val obj = elem as? kotlinx.serialization.json.JsonObject ?: continue
+            val sym = obj["symbol"]?.jsonPrimitive?.content?.trim()?.uppercase() ?: continue
+            if (sym.isEmpty()) continue
+            val quoteVol = obj["quoteVolume"]?.jsonPrimitive?.content?.toDoubleOrNull()
+                ?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+            val pct = obj["priceChangePercent"]?.jsonPrimitive?.content?.toDoubleOrNull()
+                ?.takeIf { it.isFinite() } ?: 0.0
+            val lastPx = obj["lastPrice"]?.jsonPrimitive?.content?.toDoubleOrNull()
+                ?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+            out.add(Ticker24hSample(sym, quoteVol, pct, lastPx))
+        }
+        return out
+    }
 }
+
+data class Ticker24hSample(
+    val symbol: String,
+    val quoteVolumeUsd: Double,
+    val priceChangePercent: Double,
+    val lastPrice: Double
+)

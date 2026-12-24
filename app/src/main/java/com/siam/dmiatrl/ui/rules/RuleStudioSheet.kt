@@ -48,7 +48,9 @@ import com.siam.dmiatrl.harvester.HarvestSessionState
 import com.siam.dmiatrl.harvester.HarvesterStorageStats
 import com.siam.dmiatrl.harvester.OutcomeSummaryStats
 import com.siam.dmiatrl.harvester.RecordedTelemetryEvent
+import com.siam.dmiatrl.harvester.ScanStatusSnapshot
 import com.siam.dmiatrl.harvester.TrackedOutcome
+import com.siam.dmiatrl.harvester.UniverseMode
 import com.siam.dmiatrl.rule.ResearchRule
 import com.siam.dmiatrl.rule.RuleRevisionSnapshot
 import com.siam.dmiatrl.rule.RuleSkipSnapshot
@@ -91,6 +93,11 @@ fun RuleStudioSheet(
     independentObs: List<RecordedTelemetryEvent>,
     outcomes: List<TrackedOutcome>,
     outcomeSummary: OutcomeSummaryStats,
+    universeMode: UniverseMode = UniverseMode.CHART_ONLY,
+    customSymbols: List<String> = emptyList(),
+    scanStatus: ScanStatusSnapshot = ScanStatusSnapshot(),
+    onSetUniverseMode: (UniverseMode) -> Unit = {},
+    onSetCustomSymbols: (List<String>) -> Unit = {},
     sessions: List<HarvestSessionState>,
     storageStats: HarvesterStorageStats,
     skipSnapshots: Map<String, RuleSkipSnapshot> = emptyMap(),
@@ -178,6 +185,10 @@ fun RuleStudioSheet(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
+                                TerminalPill(
+                                    text = scanStatus.pillText(),
+                                    accent = if (scanStatus.mode == UniverseMode.CHART_ONLY && scanStatus.offChartPairCount == 0) TerminalPalette.Muted else TerminalPalette.Green
+                                )
                                 TerminalPill("RULES $enabledCount/${rules.size}", TerminalPalette.Blue)
                                 TerminalPill("EVENTS ${ruleEvents.size}", TerminalPalette.Cyan)
                                 TerminalPill("OUTCOMES ${outcomes.size}", TerminalPalette.Green)
@@ -452,6 +463,11 @@ fun RuleStudioSheet(
                                 rules = rules,
                                 sessions = sessions,
                                 storageStats = storageStats,
+                                universeMode = universeMode,
+                                customSymbols = customSymbols,
+                                scanStatus = scanStatus,
+                                onSetUniverseMode = onSetUniverseMode,
+                                onSetCustomSymbols = onSetCustomSymbols,
                                 skipSnapshots = skipSnapshots,
                                 diskLowWarning = diskLowWarning,
                                 lastNotice = harvesterNotice,
