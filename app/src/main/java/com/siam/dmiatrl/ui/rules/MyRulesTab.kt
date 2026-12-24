@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import com.siam.dmiatrl.rule.ResearchRule
 import com.siam.dmiatrl.rule.RuleDirection
 import com.siam.dmiatrl.rule.RuleRevisionSnapshot
+import com.siam.dmiatrl.rule.RuleSkipSnapshot
 import com.siam.dmiatrl.rule.SavedRuleRecord
 import com.siam.dmiatrl.ui.theme.BearRed
 import com.siam.dmiatrl.ui.theme.BullGreen
@@ -49,6 +50,7 @@ import com.siam.dmiatrl.ui.utils.FormatUtils
 fun MyRulesTab(
     rules: List<SavedRuleRecord>,
     eventCountsByRuleId: Map<String, Int>,
+    skipSnapshots: Map<String, RuleSkipSnapshot> = emptyMap(),
     onEditRule: (ResearchRule) -> Unit,
     onToggleEnabled: (String, Boolean) -> Unit,
     onDuplicateRule: (String) -> Unit,
@@ -145,6 +147,13 @@ fun MyRulesTab(
                                 checked = rec.enabled,
                                 onCheckedChange = { onToggleEnabled(rec.id, it) }
                             )
+                        } else {
+                            // Hard-block enabling malformed rules.
+                            Switch(
+                                checked = false,
+                                onCheckedChange = {},
+                                enabled = false
+                            )
                         }
                     }
 
@@ -153,9 +162,18 @@ fun MyRulesTab(
                         if (r != null) BadgePill(r.direction.label, dirColor)
                     }
 
+                    val skipSnap = skipSnapshots[rec.id]
+                    if (skipSnap != null && skipSnap.totalSkips > 0L) {
+                        Text(
+                            text = "Skips: ${skipSnap.compactSummary()}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = WarnAmber
+                        )
+                    }
+
                     if (rec.parseError != null) {
                         Text(
-                            text = "Parse error: ${rec.parseError}",
+                            text = "Blocked (malformed): ${rec.parseError}",
                             style = MaterialTheme.typography.labelSmall,
                             color = BearRed
                         )

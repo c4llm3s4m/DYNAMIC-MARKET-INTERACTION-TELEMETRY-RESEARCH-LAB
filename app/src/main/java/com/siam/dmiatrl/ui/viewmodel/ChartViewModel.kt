@@ -219,6 +219,8 @@ class ChartViewModel(
 
     val harvestSessions: StateFlow<List<HarvestSessionState>> = harvesterCoordinator.sessions
     val harvesterStorageStats: StateFlow<HarvesterStorageStats> = harvesterCoordinator.storageStats
+    val harvesterSkipSnapshots: StateFlow<Map<String, com.siam.dmiatrl.rule.RuleSkipSnapshot>> = harvesterCoordinator.skipSnapshots
+    val harvesterDiskLowWarning: StateFlow<String?> = harvesterCoordinator.diskLowWarning
     val harvesterNotice: StateFlow<String?> = harvesterCoordinator.lastNotice
 
     // Full tunable Card 1–9 + VALT telemetry state

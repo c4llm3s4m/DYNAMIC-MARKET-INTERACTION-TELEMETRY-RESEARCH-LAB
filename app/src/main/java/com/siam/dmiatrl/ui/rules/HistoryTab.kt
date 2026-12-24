@@ -77,7 +77,8 @@ private data class UnifiedHistoryRow(
     val missingInfo: String?,
     val numericValues: Map<String, Double>,
     val enumValues: Map<String, String>,
-    val booleanValues: Map<String, Boolean>
+    val booleanValues: Map<String, Boolean>,
+    val recordedEvent: RecordedTelemetryEvent? = null
 )
 
 @Composable
@@ -102,6 +103,7 @@ fun HistoryTab(
     var dirFilter by remember { mutableStateOf<RuleDirection?>(null) }
     var statusFilter by remember { mutableStateOf<RecordingStatus?>(null) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var inspectingEvent by remember { mutableStateOf<RecordedTelemetryEvent?>(null) }
 
     val allRows = remember(scannerHistory, chartSnapshots, ruleEvents, independentObs) {
         val list = ArrayList<UnifiedHistoryRow>()
@@ -165,7 +167,8 @@ fun HistoryTab(
                     missingInfo = e.missingFields.takeIf { it.isNotEmpty() }?.joinToString(", "),
                     numericValues = e.numericValues,
                     enumValues = e.enumValues,
-                    booleanValues = e.booleanValues
+                    booleanValues = e.booleanValues,
+                    recordedEvent = e
                 )
             )
         }
@@ -184,7 +187,8 @@ fun HistoryTab(
                     missingInfo = e.missingFields.takeIf { it.isNotEmpty() }?.joinToString(", "),
                     numericValues = e.numericValues,
                     enumValues = e.enumValues,
-                    booleanValues = e.booleanValues
+                    booleanValues = e.booleanValues,
+                    recordedEvent = e
                 )
             )
         }
@@ -392,12 +396,30 @@ fun HistoryTab(
                                         color = WarnAmber
                                     )
                                 }
+                                if (row.recordedEvent != null) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End
+                                    ) {
+                                        OutlinedButton(onClick = { inspectingEvent = row.recordedEvent }) {
+                                            Text("Trajectory", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    val targetEv = inspectingEvent
+    if (targetEv != null) {
+        TrajectoryDialog(
+            event = targetEv,
+            onDismiss = { inspectingEvent = null }
+        )
     }
 }
 

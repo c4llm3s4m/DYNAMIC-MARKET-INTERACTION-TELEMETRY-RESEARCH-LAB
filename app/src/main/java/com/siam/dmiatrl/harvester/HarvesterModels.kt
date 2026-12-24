@@ -1,7 +1,9 @@
 package com.siam.dmiatrl.harvester
 
 import com.siam.dmiatrl.data.model.Timeframe
+import com.siam.dmiatrl.rule.ResearchRule
 import com.siam.dmiatrl.rule.RuleDirection
+import com.siam.dmiatrl.rule.RuleValidator
 import com.siam.dmiatrl.telemetry.ObservationSourceType
 import com.siam.dmiatrl.telemetry.TelemetryAvailability
 import kotlinx.serialization.Serializable
@@ -38,8 +40,9 @@ data class HarvestSessionConfig(
     val samplingIntervalMs: Long = 15_000L,
     val cooldownScans: Int = 3,
     val maxConcurrentRecordings: Int = 4,
-    val maxRamBufferPoints: Int = 30,
-    val retentionDays: Int = 30
+    val maxRamBufferPoints: Int = RuleValidator.DEFAULT_MAX_RAM_BUFFER_POINTS,
+    val retentionDays: Int = 30,
+    val minFreeSpaceMb: Long = DEFAULT_MIN_FREE_SPACE_MB
 ) {
     fun bounded(): HarvestSessionConfig = copy(
         preTriggerPoints = preTriggerPoints.coerceIn(0, 30),
@@ -48,8 +51,13 @@ data class HarvestSessionConfig(
         cooldownScans = cooldownScans.coerceIn(0, 100),
         maxConcurrentRecordings = maxConcurrentRecordings.coerceIn(1, 8),
         maxRamBufferPoints = maxRamBufferPoints.coerceIn(5, 60),
-        retentionDays = retentionDays.coerceIn(1, 365)
+        retentionDays = retentionDays.coerceIn(1, 365),
+        minFreeSpaceMb = minFreeSpaceMb.coerceIn(50L, 10_000L)
     )
+
+    companion object {
+        const val DEFAULT_MIN_FREE_SPACE_MB: Long = 500L
+    }
 }
 
 @Serializable
@@ -69,6 +77,7 @@ data class HarvestSessionState(
     val ruleId: String? = null,
     val ruleRevision: Int? = null,
     val ruleName: String? = null,
+    val pinnedRule: ResearchRule? = null,
     val symbols: List<String>,
     val timeframes: List<Timeframe>,
     val config: HarvestSessionConfig,
@@ -94,9 +103,12 @@ data class RecordedTelemetryEvent(
     val symbol: String,
     val timeframe: Timeframe,
     val triggerTimestampMs: Long,
+    val capturedAtMs: Long = triggerTimestampMs,
     val barOpenTimeMs: Long,
     val barCloseTimeMs: Long,
     val isClosed: Boolean,
+    val isClosedBar: Boolean = isClosed,
+    val barElapsedRatio: Double? = null,
     val configTag: String = "",
     val availability: TelemetryAvailability = TelemetryAvailability.AVAILABLE,
     val recordingStatus: RecordingStatus = RecordingStatus.COMPLETE,
@@ -114,5 +126,6 @@ data class HarvesterStorageStats(
     val ruleEventCount: Int = 0,
     val independentObsCount: Int = 0,
     val sessionCount: Int = 0,
-    val dbSizeBytes: Long = 0L
+    val dbSizeBytes: Long = 0L,
+    val usableSpaceBytes: Long = Long.MAX_VALUE
 )

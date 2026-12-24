@@ -45,6 +45,7 @@ import com.siam.dmiatrl.harvester.HarvesterStorageStats
 import com.siam.dmiatrl.harvester.RecordedTelemetryEvent
 import com.siam.dmiatrl.rule.ResearchRule
 import com.siam.dmiatrl.rule.RuleRevisionSnapshot
+import com.siam.dmiatrl.rule.RuleSkipSnapshot
 import com.siam.dmiatrl.rule.RuleValidator
 import com.siam.dmiatrl.rule.SavedRuleRecord
 import com.siam.dmiatrl.telemetry.SavedChartSnapshot
@@ -86,6 +87,8 @@ fun RuleStudioSheet(
     independentObs: List<RecordedTelemetryEvent>,
     sessions: List<HarvestSessionState>,
     storageStats: HarvesterStorageStats,
+    skipSnapshots: Map<String, RuleSkipSnapshot> = emptyMap(),
+    diskLowWarning: String? = null,
     harvesterNotice: String?,
     filterBySymTf: Boolean,
     dateFilterDays: Int,
@@ -265,6 +268,7 @@ fun RuleStudioSheet(
                         RuleStudioTab.MY_RULES -> MyRulesTab(
                             rules = rules,
                             eventCountsByRuleId = eventCountsByRuleId,
+                            skipSnapshots = skipSnapshots,
                             onEditRule = { rule ->
                                 draft = rule
                                 editingExistingId = rule.id
@@ -295,6 +299,8 @@ fun RuleStudioSheet(
                             rules = rules,
                             sessions = sessions,
                             storageStats = storageStats,
+                            skipSnapshots = skipSnapshots,
+                            diskLowWarning = diskLowWarning,
                             lastNotice = harvesterNotice,
                             onCaptureNow = onCaptureNow,
                             onStartCaptureWhen = onStartCaptureWhen,

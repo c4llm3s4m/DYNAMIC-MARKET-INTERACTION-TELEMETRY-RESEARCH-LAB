@@ -300,11 +300,17 @@ object BinanceParsers {
         for (elem in arr) {
             val obj = elem as? kotlinx.serialization.json.JsonObject ?: continue
             val ts = obj["timestamp"]?.jsonPrimitive?.content?.toLongOrNull() ?: continue
-            val ratio = obj["longShortRatio"]?.jsonPrimitive?.content?.toDoubleOrNull() ?: 1.0
+            val ratio = obj["longShortRatio"]?.jsonPrimitive?.content?.toDoubleOrNull()
+                ?.takeIf { it.isFinite() } ?: continue
+            // topLongShortAccountRatio uses longAccount/shortAccount;
+            // topLongShortPositionRatio uses longPosition/shortPosition.
+            // Never silently coerce missing ratios to 0.5.
             val longAcc = (obj["longAccount"]?.jsonPrimitive?.content
-                ?: obj["longPosition"]?.jsonPrimitive?.content)?.toDoubleOrNull() ?: 0.5
+                ?: obj["longPosition"]?.jsonPrimitive?.content)
+                ?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: continue
             val shortAcc = (obj["shortAccount"]?.jsonPrimitive?.content
-                ?: obj["shortPosition"]?.jsonPrimitive?.content)?.toDoubleOrNull() ?: 0.5
+                ?: obj["shortPosition"]?.jsonPrimitive?.content)
+                ?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: continue
             out.add(RatioSample(ts, ratio, longAcc, shortAcc))
         }
         return out.sortedBy { it.timestampMs }

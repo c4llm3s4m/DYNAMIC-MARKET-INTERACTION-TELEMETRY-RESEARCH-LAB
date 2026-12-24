@@ -7,6 +7,9 @@ import com.siam.dmiatrl.indicator.rit.RawIntensityBarOutput
 import com.siam.dmiatrl.indicator.tsi.TsiBarOutput
 import com.siam.dmiatrl.rule.EvalTelemetryFrame
 import com.siam.dmiatrl.rule.ResearchRule
+import com.siam.dmiatrl.rule.RuleSkipReason
+import com.siam.dmiatrl.rule.RuleSkipSnapshot
+import com.siam.dmiatrl.rule.RuleSkipTracker
 import com.siam.dmiatrl.rule.RuleValidator
 import com.siam.dmiatrl.rule.SqliteRuleStore
 import com.siam.dmiatrl.telemetry.IndicatorTelemetryResolver
@@ -24,19 +27,39 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
+ * Pure-Kotlin evaluation outcome used by both [HarvesterCoordinator] and JVM unit tests.
+ */
+data class RuleEvalDecision(
+    val triggered: Boolean,
+    val skipReason: RuleSkipReason? = null,
+    val missingField: String? = null
+)
+
+/**
  * App-scoped coordinator owning active **Capture When** and **Independent Harvest** sessions,
- * bounded per-(symbol, timeframe) RAM ring buffers, per-rule cooldowns, and post-trigger
- * trajectory collection.
+ * unified bounded per-(symbol, timeframe) RAM ring buffers, pinned immutable `ruleRevision`
+ * evaluation, [RuleSkipTracker] observability, per-symbol closed-bar timing hygiene,
+ * incremental post-trigger SQLite persistence, and `DISK_LOW` pausing.
  *
- * Scoped to `Application` process lifetime (not a screen/ViewModel). Honestly marks sessions
- * `INTERRUPTED` if the OS stops the process; does not claim guaranteed 24/7 background survival.
+ * **Cooldown semantics (explicit):**
+ * - Per-`(ruleId, symbol, timeframe)` cooldown decrements by `1` on EVERY scan tick (match or not).
+ * - Hitting `maxConcurrentRecordings` (`COLLECTOR_LIMIT_REACHED`) does NOT arm cooldown because
+ *   no trigger event was recorded.
  */
 class HarvesterCoordinator(
     context: Context,
     val ruleStore: SqliteRuleStore,
     val store: SqliteHarvesterStore
 ) {
+    private data class RingEntry(
+        val frame: EvalTelemetryFrame,
+        val barOpenTimeMs: Long,
+        val isClosed: Boolean
+    )
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    val skipTracker = RuleSkipTracker()
 
     private val _sessions = MutableStateFlow<List<HarvestSessionState>>(emptyList())
     val sessions: StateFlow<List<HarvestSessionState>> = _sessions.asStateFlow()
@@ -44,14 +67,23 @@ class HarvesterCoordinator(
     private val _storageStats = MutableStateFlow(HarvesterStorageStats())
     val storageStats: StateFlow<HarvesterStorageStats> = _storageStats.asStateFlow()
 
+    private val _skipSnapshots = MutableStateFlow<Map<String, RuleSkipSnapshot>>(emptyMap())
+    val skipSnapshots: StateFlow<Map<String, RuleSkipSnapshot>> = _skipSnapshots.asStateFlow()
+
+    private val _diskLowWarning = MutableStateFlow<String?>(null)
+    val diskLowWarning: StateFlow<String?> = _diskLowWarning.asStateFlow()
+
     private val _lastNotice = MutableStateFlow<String?>(null)
     val lastNotice: StateFlow<String?> = _lastNotice.asStateFlow()
 
     // Bounded per-(symbol, timeframe) ring buffer for lookback + pre-trigger context.
-    private val ringBuffers = ConcurrentHashMap<String, ArrayDeque<EvalTelemetryFrame>>()
+    private val ringBuffers = ConcurrentHashMap<String, ArrayDeque<RingEntry>>()
     private val cooldownRemaining = ConcurrentHashMap<String, Int>()
     private val lastIndependentCaptureMs = ConcurrentHashMap<String, Long>()
     private val activePostCollectors = ConcurrentHashMap<String, RecordedTelemetryEvent>()
+
+    // Immutable pinned rule snapshots keyed by sessionId so edits never mutate running sessions.
+    private val pinnedSessionRules = ConcurrentHashMap<String, ResearchRule>()
 
     init {
         scope.launch {
@@ -61,8 +93,10 @@ class HarvesterCoordinator(
     }
 
     suspend fun refreshState() {
-        _sessions.value = store.listSessions()
+        val loaded = store.listSessions()
+        _sessions.value = loaded
         _storageStats.value = store.getStorageStats()
+        _skipSnapshots.value = skipTracker.allSnapshots()
     }
 
     fun clearNotice() {
@@ -75,11 +109,14 @@ class HarvesterCoordinator(
         tsiBar: TsiBarOutput?,
         ritBar: RawIntensityBarOutput?,
         isClosed: Boolean,
+        symbolCapturedAtMs: Long = System.currentTimeMillis(),
         notes: String = ""
     ) {
-        val nowMs = System.currentTimeMillis()
+        val barCloseMs = state.barOpenTimeMs + state.timeframe.durationMs - 1L
+        val verifiedClosed = isClosed && ClosedBarSelector.isBarClosed(barCloseMs, symbolCapturedAtMs)
+        val elapsed = ClosedBarSelector.barElapsedRatio(state.barOpenTimeMs, barCloseMs, symbolCapturedAtMs)
         val (nums, enums, bools, missing, avail) = buildTelemetryPayload(state, tsiBar, ritBar)
-        val source = if (isClosed) {
+        val source = if (verifiedClosed) {
             ObservationSourceType.DMIATRL_HISTORICAL_RECONSTRUCTION
         } else {
             ObservationSourceType.DMIATRL_LIVE_CAPTURE
@@ -89,10 +126,13 @@ class HarvesterCoordinator(
             sourceType = source,
             symbol = state.symbol,
             timeframe = state.timeframe,
-            triggerTimestampMs = nowMs,
+            triggerTimestampMs = symbolCapturedAtMs,
+            capturedAtMs = symbolCapturedAtMs,
             barOpenTimeMs = state.barOpenTimeMs,
-            barCloseTimeMs = state.barOpenTimeMs + state.timeframe.durationMs - 1L,
-            isClosed = isClosed,
+            barCloseTimeMs = barCloseMs,
+            isClosed = verifiedClosed,
+            isClosedBar = verifiedClosed,
+            barElapsedRatio = if (verifiedClosed) 1.0 else elapsed,
             configTag = state.configTag,
             availability = avail,
             recordingStatus = RecordingStatus.COMPLETE,
@@ -115,34 +155,45 @@ class HarvesterCoordinator(
         timeframes: List<Timeframe>,
         config: HarvestSessionConfig = HarvestSessionConfig()
     ) {
+        val bounded = config.bounded()
+        val validation = RuleValidator.validate(rule, activeBufferSize = bounded.maxRamBufferPoints)
+        if (!validation.isValid) {
+            _lastNotice.value = "Cannot monitor '${rule.name}': ${validation.issues.first().message}"
+            return
+        }
         if (rule.activeConditionCount == 0) {
             _lastNotice.value = "Cannot monitor '${rule.name}': add at least one active condition."
             return
         }
-        val bounded = config.bounded()
         val activeCount = _sessions.value.count { it.status == HarvestSessionStatus.RUNNING }
         if (activeCount >= bounded.maxConcurrentRecordings) {
+            skipTracker.record(rule.id, RuleSkipReason.COLLECTOR_LIMIT_REACHED)
+            _skipSnapshots.value = skipTracker.allSnapshots()
             _lastNotice.value = "Max concurrent sessions (${bounded.maxConcurrentRecordings}) reached."
             return
         }
         val nowMs = System.currentTimeMillis()
-        val session = HarvestSessionState(
-            sessionId = "cw-${UUID.randomUUID().toString().take(8)}",
-            mode = HarvestSessionMode.CAPTURE_WHEN,
-            status = HarvestSessionStatus.RUNNING,
-            ruleId = rule.id,
-            ruleRevision = rule.revision,
-            ruleName = rule.name,
-            symbols = symbols.map { it.trim().uppercase() }.distinct().ifEmpty { listOfNotNull(rule.symbolScope) },
-            timeframes = timeframes.distinct().ifEmpty { listOfNotNull(rule.timeframeScope) },
-            config = bounded,
-            startedAtMs = nowMs,
-            updatedAtMs = nowMs
-        )
         scope.launch {
-            ruleStore.setRuleEnabled(rule.id, true, nowMs)
+            // Pin strictly to the immutable snapshot in rule_revisions (fallback to passed copy).
+            val pinned = ruleStore.getRevision(rule.id, rule.revision)?.rule ?: rule
+            val session = HarvestSessionState(
+                sessionId = "cw-${UUID.randomUUID().toString().take(8)}",
+                mode = HarvestSessionMode.CAPTURE_WHEN,
+                status = HarvestSessionStatus.RUNNING,
+                ruleId = pinned.id,
+                ruleRevision = pinned.revision,
+                ruleName = pinned.name,
+                pinnedRule = pinned,
+                symbols = symbols.map { it.trim().uppercase() }.distinct().ifEmpty { listOfNotNull(pinned.symbolScope) },
+                timeframes = timeframes.distinct().ifEmpty { listOfNotNull(pinned.timeframeScope) },
+                config = bounded,
+                startedAtMs = nowMs,
+                updatedAtMs = nowMs
+            )
+            pinnedSessionRules[session.sessionId] = pinned
+            ruleStore.setRuleEnabled(pinned.id, true, nowMs)
             store.upsertSession(session)
-            _lastNotice.value = "Started Capture When: '${rule.name}' (rev ${rule.revision})."
+            _lastNotice.value = "Started Capture When: '${pinned.name}' pinned at rev ${pinned.revision}."
             refreshState()
         }
     }
@@ -181,60 +232,67 @@ class HarvesterCoordinator(
     fun stopSession(sessionId: String) {
         val nowMs = System.currentTimeMillis()
         val target = _sessions.value.firstOrNull { it.sessionId == sessionId } ?: return
+        pinnedSessionRules.remove(sessionId)
         scope.launch {
             val stopped = target.copy(status = HarvestSessionStatus.STOPPED, updatedAtMs = nowMs)
             store.upsertSession(stopped)
             if (target.mode == HarvestSessionMode.CAPTURE_WHEN && target.ruleId != null) {
                 ruleStore.setRuleEnabled(target.ruleId, false, nowMs)
             }
-            // Mark any still-collecting post-trigger events for this session as INTERRUPTED
             val pending = activePostCollectors.values.filter { it.sessionId == sessionId }
             for (e in pending) {
                 activePostCollectors.remove(e.eventId)
                 store.upsertRuleEvent(e.copy(recordingStatus = RecordingStatus.INTERRUPTED))
             }
-            _lastNotice.value = "Stopped session ${sessionId}."
+            _lastNotice.value = "Stopped session $sessionId."
             refreshState()
         }
     }
 
     /**
-     * Feeds live evaluated telemetry into bounded ring buffers, post-trigger collectors,
-     * active **Capture When** rules, and **Independent Harvest** sessions.
+     * Feeds live evaluated telemetry into unified bounded ring buffers, incremental post-trigger
+     * collectors, pinned **Capture When** rules, and guarded **Independent Harvest** sessions.
+     *
+     * @param symbolCapturedAtMs Exact timestamp when THIS symbol's fetch completed (never a shared batch-end clock).
      */
     fun onTelemetryTick(
         state: FullTelemetryState,
         tsiBar: TsiBarOutput?,
         ritBar: RawIntensityBarOutput?,
-        isClosed: Boolean
+        isClosed: Boolean,
+        symbolCapturedAtMs: Long = System.currentTimeMillis()
     ) {
-        val nowMs = System.currentTimeMillis()
+        val barCloseMs = state.barOpenTimeMs + state.timeframe.durationMs - 1L
+        val verifiedClosed = isClosed && ClosedBarSelector.isBarClosed(barCloseMs, symbolCapturedAtMs)
+        val elapsedRatio = ClosedBarSelector.barElapsedRatio(state.barOpenTimeMs, barCloseMs, symbolCapturedAtMs)
+
         val (nums, enums, bools, missing, avail) = buildTelemetryPayload(state, tsiBar, ritBar)
         val frame = EvalTelemetryFrame(
             symbol = state.symbol,
             timeframeApi = state.timeframe.apiValue,
-            timestampMs = nowMs,
+            timestampMs = symbolCapturedAtMs,
             numericValues = nums,
             enumValues = enums,
             booleanValues = bools
         )
         val key = "${state.symbol}|${state.timeframe.apiValue}"
         val buf = ringBuffers.getOrPut(key) { ArrayDeque() }
-        val prior = synchronized(buf) { buf.toList() }
+        val priorEntries = synchronized(buf) { buf.toList() }
+        val priorFrames = priorEntries.map { it.frame }
 
-        // Append post-trigger points to any open collectors for this (symbol, tf)
+        // 1. Append post-trigger points incrementally to SQLite on every tick (survives process kill).
         val matchingCollectors = activePostCollectors.values.filter {
             it.symbol == state.symbol && it.timeframe == state.timeframe
         }
         for (ev in matchingCollectors) {
             val pt = TrajectoryPoint(
-                timestampMs = nowMs,
+                timestampMs = symbolCapturedAtMs,
                 barOpenTimeMs = state.barOpenTimeMs,
-                isClosed = isClosed,
+                isClosed = verifiedClosed,
                 price = nums["scanner.livePrice"] ?: state.card45.markPrice ?: 0.0,
                 numericValues = nums.filterKeys { it in CORE_TRAJECTORY_KEYS }
             )
-            val nextPost = ev.postTriggerPoints + pt
+            val nextPost = (ev.postTriggerPoints + pt).take(ev.targetPostPoints.coerceAtMost(30))
             val done = nextPost.size >= ev.targetPostPoints
             val updated = ev.copy(
                 postTriggerPoints = nextPost,
@@ -244,28 +302,39 @@ class HarvesterCoordinator(
             scope.launch { store.upsertRuleEvent(updated) }
         }
 
+        // 2. Evaluate RUNNING sessions against priorFrames (strictly NO self-lookback).
         val running = _sessions.value.filter { it.status == HarvestSessionStatus.RUNNING }
+        val activeRingCap = (running.maxOfOrNull { it.config.maxRamBufferPoints }
+            ?: RuleValidator.DEFAULT_MAX_RAM_BUFFER_POINTS).coerceIn(5, 60)
+
         if (running.isNotEmpty()) {
             scope.launch {
                 for (session in running) {
-                    if (session.symbols.isNotEmpty() && state.symbol !in session.symbols) continue
-                    if (session.timeframes.isNotEmpty() && state.timeframe !in session.timeframes) continue
-
                     when (session.mode) {
                         HarvestSessionMode.INDEPENDENT_HARVEST -> {
+                            if (session.symbols.isNotEmpty() && state.symbol !in session.symbols) continue
+                            if (session.timeframes.isNotEmpty() && state.timeframe !in session.timeframes) continue
                             val lastMs = lastIndependentCaptureMs[session.sessionId + key] ?: 0L
-                            if (nowMs - lastMs >= session.config.samplingIntervalMs) {
-                                lastIndependentCaptureMs[session.sessionId + key] = nowMs
+                            if (symbolCapturedAtMs - lastMs >= session.config.samplingIntervalMs) {
+                                lastIndependentCaptureMs[session.sessionId + key] = symbolCapturedAtMs
+                                val eventId = if (verifiedClosed) {
+                                    ClosedBarSelector.closedBarHarvestId(state.symbol, state.timeframe.apiValue, barCloseMs)
+                                } else {
+                                    "ih-${session.sessionId}-${state.barOpenTimeMs}-${symbolCapturedAtMs / 1000L}"
+                                }
                                 val obs = RecordedTelemetryEvent(
-                                    eventId = "ih-${session.sessionId}-${state.barOpenTimeMs}-${nowMs / 1000L}",
+                                    eventId = eventId,
                                     sessionId = session.sessionId,
                                     sourceType = ObservationSourceType.INDEPENDENT_HARVEST,
                                     symbol = state.symbol,
                                     timeframe = state.timeframe,
-                                    triggerTimestampMs = nowMs,
+                                    triggerTimestampMs = symbolCapturedAtMs,
+                                    capturedAtMs = symbolCapturedAtMs,
                                     barOpenTimeMs = state.barOpenTimeMs,
-                                    barCloseTimeMs = state.barOpenTimeMs + state.timeframe.durationMs - 1L,
-                                    isClosed = isClosed,
+                                    barCloseTimeMs = barCloseMs,
+                                    isClosed = verifiedClosed,
+                                    isClosedBar = verifiedClosed,
+                                    barElapsedRatio = if (verifiedClosed) 1.0 else elapsedRatio,
                                     configTag = state.configTag,
                                     availability = avail,
                                     recordingStatus = RecordingStatus.COMPLETE,
@@ -274,31 +343,61 @@ class HarvesterCoordinator(
                                     enumValues = enums,
                                     booleanValues = bools
                                 )
-                                store.upsertIndependentObs(obs)
-                                val nextSess = session.copy(recordedCount = session.recordedCount + 1, updatedAtMs = nowMs)
-                                store.upsertSession(nextSess)
+                                when (val res = store.upsertIndependentObsGuarded(obs, session.config.minFreeSpaceMb)) {
+                                    is SqliteHarvesterStore.AppendResult.Written -> {
+                                        _diskLowWarning.value = null
+                                        store.upsertSession(
+                                            session.copy(recordedCount = session.recordedCount + 1, updatedAtMs = symbolCapturedAtMs)
+                                        )
+                                    }
+                                    is SqliteHarvesterStore.AppendResult.DiskLow -> {
+                                        val msg = "DISK_LOW: ${res.usableMb}MB free (< ${res.requiredMb}MB). Independent harvest paused; rule events unaffected."
+                                        _diskLowWarning.value = msg
+                                        _lastNotice.value = msg
+                                    }
+                                }
                             }
                         }
 
                         HarvestSessionMode.CAPTURE_WHEN -> {
                             val rId = session.ruleId ?: continue
                             val rev = session.ruleRevision ?: continue
-                            val ruleSnap = ruleStore.getRevision(rId, rev)?.rule ?: continue
-                            val cdKey = "$rId|$key"
-                            val cd = cooldownRemaining[cdKey] ?: 0
-                            if (cd > 0) {
-                                cooldownRemaining[cdKey] = cd - 1
+                            // Always use the pinned immutable revision snapshot — NEVER mutable research_rules.
+                            val ruleSnap = pinnedSessionRules[session.sessionId]
+                                ?: session.pinnedRule
+                                ?: ruleStore.getRevision(rId, rev)?.rule?.also { pinnedSessionRules[session.sessionId] = it }
+                                ?: continue
+
+                            if (session.symbols.isNotEmpty() && state.symbol !in session.symbols) {
+                                skipTracker.record(rId, RuleSkipReason.SYMBOL_MISMATCH, nowMs = symbolCapturedAtMs)
                                 continue
                             }
-                            if (RuleValidator.evaluateRule(ruleSnap, frame, prior)) {
-                                cooldownRemaining[cdKey] = maxOf(ruleSnap.cooldownScans, session.config.cooldownScans)
-                                val prePts = prior.takeLast(session.config.preTriggerPoints).map { f ->
+                            if (session.timeframes.isNotEmpty() && state.timeframe !in session.timeframes) {
+                                skipTracker.record(rId, RuleSkipReason.TIMEFRAME_MISMATCH, nowMs = symbolCapturedAtMs)
+                                continue
+                            }
+
+                            val cdKey = "$rId|$key"
+                            val decision = evaluateWithSkipAndCooldown(
+                                rule = ruleSnap,
+                                latest = frame,
+                                priorHistory = priorFrames,
+                                cooldownKey = cdKey,
+                                cooldownMap = cooldownRemaining,
+                                sessionCooldownScans = session.config.cooldownScans,
+                                activeCollectorCount = activePostCollectors.size,
+                                maxConcurrentRecordings = session.config.maxConcurrentRecordings,
+                                skipTracker = skipTracker,
+                                nowMs = symbolCapturedAtMs
+                            )
+                            if (decision.triggered) {
+                                val prePts = priorEntries.takeLast(session.config.preTriggerPoints).map { entry ->
                                     TrajectoryPoint(
-                                        timestampMs = f.timestampMs,
-                                        barOpenTimeMs = state.barOpenTimeMs,
-                                        isClosed = true,
-                                        price = f.getNumeric("scanner.livePrice") ?: 0.0,
-                                        numericValues = f.numericValues.filterKeys { it in CORE_TRAJECTORY_KEYS }
+                                        timestampMs = entry.frame.timestampMs,
+                                        barOpenTimeMs = entry.barOpenTimeMs,
+                                        isClosed = entry.isClosed,
+                                        price = entry.frame.getNumeric("scanner.livePrice") ?: 0.0,
+                                        numericValues = entry.frame.numericValues.filterKeys { it in CORE_TRAJECTORY_KEYS }
                                     )
                                 }
                                 val targetPost = session.config.postTriggerPoints
@@ -312,10 +411,13 @@ class HarvesterCoordinator(
                                     direction = ruleSnap.direction,
                                     symbol = state.symbol,
                                     timeframe = state.timeframe,
-                                    triggerTimestampMs = nowMs,
+                                    triggerTimestampMs = symbolCapturedAtMs,
+                                    capturedAtMs = symbolCapturedAtMs,
                                     barOpenTimeMs = state.barOpenTimeMs,
-                                    barCloseTimeMs = state.barOpenTimeMs + state.timeframe.durationMs - 1L,
-                                    isClosed = isClosed,
+                                    barCloseTimeMs = barCloseMs,
+                                    isClosed = verifiedClosed,
+                                    isClosedBar = verifiedClosed,
+                                    barElapsedRatio = if (verifiedClosed) 1.0 else elapsedRatio,
                                     configTag = state.configTag,
                                     availability = avail,
                                     recordingStatus = if (targetPost > 0) RecordingStatus.COLLECTING_POST else RecordingStatus.COMPLETE,
@@ -328,9 +430,10 @@ class HarvesterCoordinator(
                                 )
                                 if (targetPost > 0) activePostCollectors[ev.eventId] = ev
                                 store.upsertRuleEvent(ev)
-                                val nextSess = session.copy(recordedCount = session.recordedCount + 1, updatedAtMs = nowMs)
-                                store.upsertSession(nextSess)
-                                _lastNotice.value = "Rule triggered: '${ruleSnap.name}' (rev $rev) on ${state.symbol}"
+                                store.upsertSession(
+                                    session.copy(recordedCount = session.recordedCount + 1, updatedAtMs = symbolCapturedAtMs)
+                                )
+                                _lastNotice.value = "Rule triggered: '${ruleSnap.name}' (pinned rev $rev) on ${state.symbol}"
                             }
                         }
                     }
@@ -339,10 +442,10 @@ class HarvesterCoordinator(
             }
         }
 
-        // Update bounded ring buffer AFTER evaluation so priorHistory never contains latest.
+        // 3. Push latest frame into unified bounded ring buffer AFTER evaluation (no self-lookback).
         synchronized(buf) {
-            if (buf.size >= MAX_RING_SIZE) buf.removeFirst()
-            buf.addLast(frame)
+            while (buf.size >= activeRingCap) buf.removeFirst()
+            buf.addLast(RingEntry(frame, state.barOpenTimeMs, verifiedClosed))
         }
     }
 
@@ -397,7 +500,6 @@ class HarvesterCoordinator(
     }
 
     companion object {
-        private const val MAX_RING_SIZE = 30
         private val CORE_TRAJECTORY_KEYS = setOf(
             "scanner.structuralDirectionScore",
             "scanner.tacticalDirectionScore",
@@ -409,5 +511,60 @@ class HarvesterCoordinator(
             "dmiatrl.tsi.tsi",
             "dmiatrl.rit.rawMovePct"
         )
+
+        /**
+         * Pure-Kotlin evaluation step shared between runtime ticks and JVM unit tests.
+         * Decrements cooldown on EVERY scan tick (match or not). Does NOT arm cooldown
+         * when blocked by `maxConcurrentRecordings`.
+         */
+        fun evaluateWithSkipAndCooldown(
+            rule: ResearchRule,
+            latest: EvalTelemetryFrame,
+            priorHistory: List<EvalTelemetryFrame>,
+            cooldownKey: String,
+            cooldownMap: MutableMap<String, Int>,
+            sessionCooldownScans: Int,
+            activeCollectorCount: Int,
+            maxConcurrentRecordings: Int,
+            skipTracker: RuleSkipTracker,
+            nowMs: Long = System.currentTimeMillis()
+        ): RuleEvalDecision {
+            val cd = cooldownMap[cooldownKey] ?: 0
+            if (cd > 0) {
+                cooldownMap[cooldownKey] = cd - 1
+                skipTracker.record(rule.id, RuleSkipReason.COOLDOWN_ACTIVE, nowMs = nowMs)
+                return RuleEvalDecision(triggered = false, skipReason = RuleSkipReason.COOLDOWN_ACTIVE)
+            }
+            if (!rule.enabled && sessionCooldownScans < 0) {
+                skipTracker.record(rule.id, RuleSkipReason.DISABLED, nowMs = nowMs)
+                return RuleEvalDecision(triggered = false, skipReason = RuleSkipReason.DISABLED)
+            }
+            val missingField = RuleValidator.firstMissingField(rule, latest, priorHistory)
+            if (missingField != null) {
+                skipTracker.record(
+                    rule.id,
+                    RuleSkipReason.MISSING_REQUIRED_FIELD,
+                    missingField = missingField,
+                    nowMs = nowMs
+                )
+                return RuleEvalDecision(
+                    triggered = false,
+                    skipReason = RuleSkipReason.MISSING_REQUIRED_FIELD,
+                    missingField = missingField
+                )
+            }
+            val matched = RuleValidator.evaluateRule(rule, latest, priorHistory)
+            if (!matched) {
+                skipTracker.record(rule.id, RuleSkipReason.CONDITIONS_NOT_MET, nowMs = nowMs)
+                return RuleEvalDecision(triggered = false, skipReason = RuleSkipReason.CONDITIONS_NOT_MET)
+            }
+            if (activeCollectorCount >= maxConcurrentRecordings) {
+                // Explicit policy: do NOT arm cooldown when collector limit prevents recording.
+                skipTracker.record(rule.id, RuleSkipReason.COLLECTOR_LIMIT_REACHED, nowMs = nowMs)
+                return RuleEvalDecision(triggered = false, skipReason = RuleSkipReason.COLLECTOR_LIMIT_REACHED)
+            }
+            cooldownMap[cooldownKey] = maxOf(rule.cooldownScans, sessionCooldownScans)
+            return RuleEvalDecision(triggered = true)
+        }
     }
 }

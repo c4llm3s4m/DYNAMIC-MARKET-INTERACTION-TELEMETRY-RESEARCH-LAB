@@ -43,8 +43,12 @@ data class EvalTelemetryFrame(
 object RuleValidator {
 
     private const val DOUBLE_EPS = 1e-9
+    const val DEFAULT_MAX_RAM_BUFFER_POINTS = 30
 
-    fun validate(rule: ResearchRule): RuleValidationResult {
+    fun validate(
+        rule: ResearchRule,
+        activeBufferSize: Int = DEFAULT_MAX_RAM_BUFFER_POINTS
+    ): RuleValidationResult {
         val issues = ArrayList<RuleValidationIssue>()
         if (rule.schemaVersion != ResearchRule.CURRENT_SCHEMA_VERSION) {
             issues.add(RuleValidationIssue("schemaVersion", "Unsupported schemaVersion=${rule.schemaVersion}"))
@@ -89,9 +93,16 @@ object RuleValidator {
                 }
                 if (cond.lookbackScans < 0) {
                     issues.add(RuleValidationIssue("$path.lookbackScans", "lookbackScans must be >= 0"))
+                } else if (cond.lookbackScans > activeBufferSize) {
+                    issues.add(
+                        RuleValidationIssue(
+                            "$path.lookbackScans",
+                            "lookbackScans (${cond.lookbackScans}) exceeds active ring buffer capacity ($activeBufferSize prior frames)"
+                        )
+                    )
                 }
                 when (def.type) {
-                    TelemetryFieldType.NUMBER -> validateNumeric(path, cond, issues)
+                    TelemetryFieldType.NUMBER -> validateNumeric(path, cond, activeBufferSize, issues)
                     TelemetryFieldType.ENUM -> {
                         val v = cond.enumValue
                         if (v.isNullOrBlank()) {
@@ -117,7 +128,12 @@ object RuleValidator {
         return RuleValidationResult(issues)
     }
 
-    private fun validateNumeric(path: String, cond: RuleCondition, issues: MutableList<RuleValidationIssue>) {
+    private fun validateNumeric(
+        path: String,
+        cond: RuleCondition,
+        activeBufferSize: Int,
+        issues: MutableList<RuleValidationIssue>
+    ) {
         when (cond.operator) {
             ConditionOperator.BETWEEN -> {
                 val lo = cond.minValue
@@ -143,6 +159,13 @@ object RuleValidator {
                 }
                 if (cond.lookbackScans < 1) {
                     issues.add(RuleValidationIssue("$path.lookbackScans", "${cond.operator} requires lookbackScans >= 1"))
+                } else if (cond.lookbackScans > activeBufferSize) {
+                    issues.add(
+                        RuleValidationIssue(
+                            "$path.lookbackScans",
+                            "${cond.operator} lookbackScans (${cond.lookbackScans}) exceeds buffer capacity ($activeBufferSize)"
+                        )
+                    )
                 }
             }
             else -> {
@@ -184,6 +207,38 @@ object RuleValidator {
         }
     }
 
+    /**
+     * Returns the first active condition field missing from `latest` (or from the required
+     * `priorHistory` offset for `DELTA_*`), or `null` if every active input is present & finite.
+     */
+    fun firstMissingField(
+        rule: ResearchRule,
+        latest: EvalTelemetryFrame,
+        priorHistory: List<EvalTelemetryFrame> = emptyList()
+    ): String? {
+        for (group in rule.groups) {
+            for (cond in group.conditions) {
+                if (!cond.enabled) continue
+                when (cond.type) {
+                    TelemetryFieldType.NUMBER -> {
+                        if (cond.operator == ConditionOperator.DELTA_GTE || cond.operator == ConditionOperator.DELTA_LTE) {
+                            if (cond.lookbackScans < 1 || priorHistory.size < cond.lookbackScans) {
+                                return "${cond.fieldId} (lookback ${cond.lookbackScans})"
+                            }
+                            if (priorHistory[priorHistory.size - cond.lookbackScans].getNumeric(cond.fieldId) == null) {
+                                return cond.fieldId
+                            }
+                        }
+                        if (latest.getNumeric(cond.fieldId) == null) return cond.fieldId
+                    }
+                    TelemetryFieldType.ENUM -> if (latest.getEnum(cond.fieldId) == null) return cond.fieldId
+                    TelemetryFieldType.BOOLEAN -> if (latest.getBoolean(cond.fieldId) == null) return cond.fieldId
+                }
+            }
+        }
+        return null
+    }
+
     fun evaluateCondition(
         cond: RuleCondition,
         latest: EvalTelemetryFrame,
@@ -198,30 +253,31 @@ object RuleValidator {
                     val prev = priorHistory[priorHistory.size - cond.lookbackScans].getNumeric(cond.fieldId) ?: return false
                     val cur = latest.getNumeric(cond.fieldId) ?: return false
                     val delta = cur - prev
+                    if (!delta.isFinite()) return false
                     val threshold = cond.numericValue?.takeIf { it.isFinite() } ?: return false
                     return if (cond.operator == ConditionOperator.DELTA_GTE) delta >= threshold else delta <= threshold
                 }
                 val actual = latest.getNumeric(cond.fieldId) ?: return false
                 when (cond.operator) {
-                    ConditionOperator.GT -> cond.numericValue?.let { actual > it } ?: false
-                    ConditionOperator.GTE -> cond.numericValue?.let { actual >= it } ?: false
-                    ConditionOperator.LT -> cond.numericValue?.let { actual < it } ?: false
-                    ConditionOperator.LTE -> cond.numericValue?.let { actual <= it } ?: false
-                    ConditionOperator.EQ -> cond.numericValue?.let { target ->
+                    ConditionOperator.GT -> cond.numericValue?.takeIf { it.isFinite() }?.let { actual > it } ?: false
+                    ConditionOperator.GTE -> cond.numericValue?.takeIf { it.isFinite() }?.let { actual >= it } ?: false
+                    ConditionOperator.LT -> cond.numericValue?.takeIf { it.isFinite() }?.let { actual < it } ?: false
+                    ConditionOperator.LTE -> cond.numericValue?.takeIf { it.isFinite() }?.let { actual <= it } ?: false
+                    ConditionOperator.EQ -> cond.numericValue?.takeIf { it.isFinite() }?.let { target ->
                         if (cond.matchMode == MatchMode.SIMILARITY && cond.tolerance != null) {
                             withinTolerance(actual, target, cond.tolerance)
                         } else {
                             abs(actual - target) <= DOUBLE_EPS
                         }
                     } ?: false
-                    ConditionOperator.NEQ -> cond.numericValue?.let { abs(actual - it) > DOUBLE_EPS } ?: false
+                    ConditionOperator.NEQ -> cond.numericValue?.takeIf { it.isFinite() }?.let { abs(actual - it) > DOUBLE_EPS } ?: false
                     ConditionOperator.BETWEEN -> {
-                        val lo = cond.minValue ?: return false
-                        val hi = cond.maxValue ?: return false
+                        val lo = cond.minValue?.takeIf { it.isFinite() } ?: return false
+                        val hi = cond.maxValue?.takeIf { it.isFinite() } ?: return false
                         actual in lo..hi
                     }
                     ConditionOperator.APPROX_EQ -> {
-                        val target = cond.numericValue ?: return false
+                        val target = cond.numericValue?.takeIf { it.isFinite() } ?: return false
                         val tol = cond.tolerance ?: return false
                         withinTolerance(actual, target, tol)
                     }

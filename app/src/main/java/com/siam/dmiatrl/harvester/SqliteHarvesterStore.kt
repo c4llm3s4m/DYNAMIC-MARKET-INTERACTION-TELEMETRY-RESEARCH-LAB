@@ -269,11 +269,6 @@ class SqliteHarvesterStore(private val context: Context) :
         out
     }
 
-    /** Retention pruning STRICTLY targets `independent_harvest_obs` — never touches rule events or Scanner imports. */
-    suspend fun pruneIndependentOlderThan(cutoffMs: Long): Int = withContext(Dispatchers.IO) {
-        writableDatabase.delete(TABLE_INDEPENDENT, "trigger_ts_ms < ?", arrayOf(cutoffMs.toString()))
-    }
-
     suspend fun getStorageStats(): HarvesterStorageStats = withContext(Dispatchers.IO) {
         val reCnt = readableDatabase.rawQuery("SELECT COUNT(*) FROM $TABLE_RULE_EVENTS", null)
             .use { if (it.moveToFirst()) it.getInt(0) else 0 }
@@ -282,14 +277,61 @@ class SqliteHarvesterStore(private val context: Context) :
         val sCnt = readableDatabase.rawQuery("SELECT COUNT(*) FROM $TABLE_SESSIONS", null)
             .use { if (it.moveToFirst()) it.getInt(0) else 0 }
         val dbFile: File = context.getDatabasePath(DB_NAME)
-        HarvesterStorageStats(reCnt, ihCnt, sCnt, if (dbFile.exists()) dbFile.length() else 0L)
+        val usable = dbFile.parentFile?.usableSpace ?: Long.MAX_VALUE
+        HarvesterStorageStats(
+            ruleEventCount = reCnt,
+            independentObsCount = ihCnt,
+            sessionCount = sCnt,
+            dbSizeBytes = if (dbFile.exists()) dbFile.length() else 0L,
+            usableSpaceBytes = usable
+        )
     }
 
-    /** Streaming RFC-4180 CSV export — never loads the entire DB into memory. */
+    sealed interface AppendResult {
+        data object Written : AppendResult
+        data class DiskLow(val usableMb: Long, val requiredMb: Long) : AppendResult
+    }
+
+    /**
+     * Checks free disk space BEFORE writing to `independent_harvest_obs`.
+     * Never blocks or drops `rule_triggered_events`.
+     */
+    suspend fun upsertIndependentObsGuarded(
+        event: RecordedTelemetryEvent,
+        minFreeSpaceMb: Long = HarvestSessionConfig.DEFAULT_MIN_FREE_SPACE_MB
+    ): AppendResult = withContext(Dispatchers.IO) {
+        val dbFile: File = context.getDatabasePath(DB_NAME)
+        val usableBytes = dbFile.parentFile?.usableSpace ?: Long.MAX_VALUE
+        val requiredBytes = minFreeSpaceMb.coerceAtLeast(50L) * 1_048_576L
+        if (usableBytes < requiredBytes) {
+            return@withContext AppendResult.DiskLow(
+                usableMb = usableBytes / 1_048_576L,
+                requiredMb = minFreeSpaceMb
+            )
+        }
+        upsertIndependentObs(event)
+        AppendResult.Written
+    }
+
+    /**
+     * Retention pruning STRICTLY targets `independent_harvest_obs` — never touches
+     * `rule_triggered_events`, `dmiatrl_rules.db`, or `dmiatrl_telemetry.db`.
+     * Runs a non-blocking `PRAGMA wal_checkpoint(PASSIVE)` (avoids blocking exclusive `VACUUM`).
+     */
+    suspend fun pruneIndependentOlderThan(cutoffMs: Long): Int = withContext(Dispatchers.IO) {
+        val deleted = writableDatabase.delete(TABLE_INDEPENDENT, "trigger_ts_ms < ?", arrayOf(cutoffMs.toString()))
+        if (deleted > 0) {
+            runCatching { writableDatabase.rawQuery("PRAGMA wal_checkpoint(PASSIVE)", null).close() }
+        }
+        deleted
+    }
+
+    /** Streaming RFC-4180 CSV export with schemaVersion & SHA-256 headerFingerprint. */
     suspend fun exportEventsCsv(out: OutputStream): Int = withContext(Dispatchers.IO) {
         var rows = 0
         BufferedWriter(OutputStreamWriter(out, Charsets.UTF_8)).use { w ->
-            w.write("eventId,sourceType,ruleId,ruleRevision,direction,symbol,timeframe,triggerTsMs,barOpenTimeMs,isClosed,configTag,availability,recordingStatus,missingFields,payloadJson\n")
+            w.write(ExportSchemaMetadata.EXPORT_COLUMNS.joinToString(",") { it.first })
+            w.write("\n")
             for (table in listOf(TABLE_RULE_EVENTS, TABLE_INDEPENDENT)) {
                 readableDatabase.rawQuery(
                     "SELECT payload_json FROM $table ORDER BY trigger_ts_ms ASC",
@@ -300,22 +342,27 @@ class SqliteHarvesterStore(private val context: Context) :
                         val e = runCatching { json.decodeFromString<RecordedTelemetryEvent>(rawJson) }.getOrNull() ?: continue
                         w.write(
                             listOf(
+                                ExportSchemaMetadata.EXPORT_SCHEMA_VERSION.toString(),
+                                ExportSchemaMetadata.HEADER_FINGERPRINT,
                                 e.eventId,
                                 e.sourceType.label,
                                 e.ruleId.orEmpty(),
-                                e.ruleRevision?.toString().orEmpty(),
+                                ExportSchemaMetadata.formatCsvInt(e.ruleRevision),
                                 e.direction?.label.orEmpty(),
                                 e.symbol,
                                 e.timeframe.apiValue,
-                                e.triggerTimestampMs.toString(),
-                                e.barOpenTimeMs.toString(),
-                                e.isClosed.toString(),
+                                ExportSchemaMetadata.formatCsvLong(e.triggerTimestampMs),
+                                ExportSchemaMetadata.formatCsvLong(e.capturedAtMs),
+                                ExportSchemaMetadata.formatCsvLong(e.barOpenTimeMs),
+                                ExportSchemaMetadata.formatCsvLong(e.barCloseTimeMs),
+                                e.isClosedBar.toString(),
+                                ExportSchemaMetadata.formatCsvDouble(e.barElapsedRatio),
                                 e.configTag,
                                 e.availability.label,
                                 e.recordingStatus.label,
                                 e.missingFields.joinToString("|"),
                                 rawJson
-                            ).joinToString(",") { csvEscape(it) }
+                            ).joinToString(",") { ExportSchemaMetadata.csvEscape(it) }
                         )
                         w.write("\n")
                         rows++
@@ -327,11 +374,14 @@ class SqliteHarvesterStore(private val context: Context) :
         rows
     }
 
-    /** Streaming NDJSON/JSON array export — never loads the entire DB into memory. */
+    /** Streaming JSON export wrapped with `exportSchemaVersion` and `headerFingerprint`. */
     suspend fun exportEventsJson(out: OutputStream): Int = withContext(Dispatchers.IO) {
         var rows = 0
         BufferedWriter(OutputStreamWriter(out, Charsets.UTF_8)).use { w ->
-            w.write("[\n")
+            w.write("{\n")
+            w.write("  \"exportSchemaVersion\": ${ExportSchemaMetadata.EXPORT_SCHEMA_VERSION},\n")
+            w.write("  \"headerFingerprint\": \"${ExportSchemaMetadata.HEADER_FINGERPRINT}\",\n")
+            w.write("  \"events\": [\n")
             for (table in listOf(TABLE_RULE_EVENTS, TABLE_INDEPENDENT)) {
                 readableDatabase.rawQuery(
                     "SELECT payload_json FROM $table ORDER BY trigger_ts_ms ASC",
@@ -340,19 +390,15 @@ class SqliteHarvesterStore(private val context: Context) :
                     while (c.moveToNext()) {
                         val rawJson = c.getString(0)
                         if (rows > 0) w.write(",\n")
+                        w.write("    ")
                         w.write(rawJson)
                         rows++
                     }
                 }
             }
-            w.write("\n]\n")
+            w.write("\n  ]\n}\n")
             w.flush()
         }
         rows
     }
-
-    private fun csvEscape(value: String): String =
-        if (value.any { it == ',' || it == '"' || it == '\n' || it == '\r' }) {
-            "\"" + value.replace("\"", "\"\"") + "\""
-        } else value
 }

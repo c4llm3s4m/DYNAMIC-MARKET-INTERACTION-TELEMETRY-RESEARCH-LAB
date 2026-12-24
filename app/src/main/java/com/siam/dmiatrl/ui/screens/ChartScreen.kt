@@ -114,6 +114,8 @@ fun ChartScreen(viewModel: ChartViewModel) {
     val independentObs by viewModel.independentObs.collectAsStateWithLifecycle()
     val harvestSessions by viewModel.harvestSessions.collectAsStateWithLifecycle()
     val harvesterStorageStats by viewModel.harvesterStorageStats.collectAsStateWithLifecycle()
+    val harvesterSkipSnapshots by viewModel.harvesterSkipSnapshots.collectAsStateWithLifecycle()
+    val harvesterDiskLowWarning by viewModel.harvesterDiskLowWarning.collectAsStateWithLifecycle()
     val harvesterNotice by viewModel.harvesterNotice.collectAsStateWithLifecycle()
     val filterBySymTf by viewModel.filterHistoryBySymbolTf.collectAsStateWithLifecycle()
     val dateFilterDays by viewModel.historyDateFilterDays.collectAsStateWithLifecycle()
@@ -476,6 +478,8 @@ fun ChartScreen(viewModel: ChartViewModel) {
             independentObs = independentObs,
             sessions = harvestSessions,
             storageStats = harvesterStorageStats,
+            skipSnapshots = harvesterSkipSnapshots,
+            diskLowWarning = harvesterDiskLowWarning,
             harvesterNotice = harvesterNotice,
             filterBySymTf = filterBySymTf,
             dateFilterDays = dateFilterDays,

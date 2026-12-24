@@ -41,6 +41,7 @@ import com.siam.dmiatrl.harvester.HarvestSessionState
 import com.siam.dmiatrl.harvester.HarvestSessionStatus
 import com.siam.dmiatrl.harvester.HarvesterStorageStats
 import com.siam.dmiatrl.rule.ResearchRule
+import com.siam.dmiatrl.rule.RuleSkipSnapshot
 import com.siam.dmiatrl.rule.SavedRuleRecord
 import com.siam.dmiatrl.ui.theme.BearRed
 import com.siam.dmiatrl.ui.theme.BullGreen
@@ -63,6 +64,8 @@ fun HarvestTab(
     rules: List<SavedRuleRecord>,
     sessions: List<HarvestSessionState>,
     storageStats: HarvesterStorageStats,
+    skipSnapshots: Map<String, RuleSkipSnapshot> = emptyMap(),
+    diskLowWarning: String? = null,
     lastNotice: String?,
     onCaptureNow: () -> Unit,
     onStartCaptureWhen: (ResearchRule, List<String>, List<Timeframe>, HarvestSessionConfig) -> Unit,
@@ -97,6 +100,24 @@ fun HarvestTab(
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(10.dp)
                 )
+            }
+        }
+
+        if (diskLowWarning != null) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = BearRed.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, BearRed.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = diskLowWarning,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = BearRed,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
             }
         }
 
@@ -261,6 +282,16 @@ fun HarvestTab(
                             style = MaterialTheme.typography.labelSmall.merge(TabularNumStyle),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (s.mode == HarvestSessionMode.CAPTURE_WHEN && s.ruleId != null) {
+                            val skipSnap = skipSnapshots[s.ruleId]
+                            if (skipSnap != null && skipSnap.totalSkips > 0L) {
+                                Text(
+                                    text = "Skips: ${skipSnap.compactSummary()}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = WarnAmber
+                                )
+                            }
+                        }
                         if (s.interruptedReason != null) {
                             Text(
                                 text = s.interruptedReason,
