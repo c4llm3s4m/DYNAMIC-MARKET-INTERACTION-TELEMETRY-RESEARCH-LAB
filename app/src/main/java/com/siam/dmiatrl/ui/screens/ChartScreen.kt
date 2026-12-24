@@ -77,9 +77,6 @@ import com.siam.dmiatrl.ui.components.RawIntensitySettingsSheet
 import com.siam.dmiatrl.ui.components.SymbolSearchSheet
 import com.siam.dmiatrl.ui.components.TelemetryLabSheet
 import com.siam.dmiatrl.ui.components.TsiSettingsSheet
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Intent
 import com.siam.dmiatrl.ui.rules.CreateSubMode
 import com.siam.dmiatrl.ui.rules.RuleStudioSheet
 import com.siam.dmiatrl.ui.rules.RuleStudioTab
@@ -533,18 +530,6 @@ fun ChartScreen(viewModel: ChartViewModel) {
             onPruneIndependent = { days -> viewModel.pruneIndependentHarvest(days) },
             onExportCsv = { exportCsvLauncher.launch("dmiatrl_harvester_export.csv") },
             onExportJson = { exportJsonLauncher.launch("dmiatrl_harvester_export.json") },
-            onCopyOutcomesCsv = { csv ->
-                val cm = context.getSystemService(ClipboardManager::class.java)
-                cm?.setPrimaryClip(ClipData.newPlainText("DMIATRL Outcomes CSV", csv))
-            },
-            onShareOutcomesCsv = { csv ->
-                val send = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/csv"
-                    putExtra(Intent.EXTRA_SUBJECT, "DMIATRL Outcomes CSV")
-                    putExtra(Intent.EXTRA_TEXT, csv)
-                }
-                context.startActivity(Intent.createChooser(send, "Share Outcomes CSV"))
-            },
             onSaveTrajectories = { exportTrajectoriesLauncher.launch("dmiatrl_trajectories.json") },
             onClearResolvedOutcomes = { viewModel.clearResolvedOutcomes() },
             onToggleSymTf = { viewModel.toggleHistoryFilterSymbolTf() },

@@ -57,8 +57,9 @@ private enum class InspectorMode(val label: String) {
  * Dark terminal Telemetry Inspector & user-controlled Rule Draft creator for any single
  * trajectory row (`t-N`, `t0`, or `t+N`) or single History row.
  *
- * - Zero predefined/forced field selection (starts with empty `selectedFieldIds`).
+ * - Auto-selects ALL available, rule-compatible fields on that exact row once opened.
  * - Unsupported/unavailable/indicator fields may be inspected, never selected as conditions.
+ * - Provides Select All Compatible and Clear Selection independent of search filtering.
  * - Direction is strictly user-chosen (defaults `NEUTRAL`, never inferred from event/outcome).
  * - Draft is always created with `enabled = false`.
  */
@@ -68,13 +69,14 @@ fun RowTelemetryInspectorDialog(
     onCreateRuleDraft: (ResearchRule) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val allFields = remember(observation) { TrajectoryRowSelector.buildInspectedFields(observation) }
+    val compatibleIds = remember(allFields) { TrajectoryRowSelector.compatibleFieldIds(allFields) }
+
     var mode by remember { mutableStateOf(InspectorMode.INSPECT) }
     var searchQuery by remember { mutableStateOf("") }
     var availableOnly by remember { mutableStateOf(true) }
-    var selectedFieldIds by remember(observation.observationId) { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedFieldIds by remember(observation.observationId) { mutableStateOf(compatibleIds) }
     var direction by remember { mutableStateOf(RuleDirection.NEUTRAL) }
-
-    val allFields = remember(observation) { TrajectoryRowSelector.buildInspectedFields(observation) }
     val filteredGrouped = remember(allFields, searchQuery, availableOnly, mode) {
         val q = searchQuery.trim().lowercase(Locale.US)
         allFields
@@ -208,8 +210,28 @@ fun RowTelemetryInspectorDialog(
                                 TerminalFilterPill(d.label, direction == d, ac) { direction = d }
                             }
                         }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            TerminalActionButton(
+                                text = "Select All Compatible (${compatibleIds.size})",
+                                accent = TerminalPalette.Green,
+                                enabled = selectedFieldIds.size < compatibleIds.size,
+                                onClick = { selectedFieldIds = compatibleIds }
+                            )
+                            TerminalActionButton(
+                                text = "Clear Selection",
+                                accent = TerminalPalette.Coral,
+                                enabled = selectedFieldIds.isNotEmpty(),
+                                onClick = { selectedFieldIds = emptySet() }
+                            )
+                        }
                         Text(
-                            text = "Select the exact fields to include (0 auto-selected). Similarity uses existing MatchMode on numeric fields only. Draft stays disabled.",
+                            text = "All ${compatibleIds.size} compatible field(s) auto-selected. Uncheck any to exclude. Search filters view only without changing selections. Draft stays disabled.",
                             color = TerminalPalette.Muted,
                             fontSize = 10.sp
                         )

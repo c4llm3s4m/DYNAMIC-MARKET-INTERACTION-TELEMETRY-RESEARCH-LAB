@@ -208,10 +208,15 @@ object TrajectoryRowSelector {
             seenIds.add(def.id)
             val valStr = obs.rawDisplayValue(def.id)
             val available = valStr != null
+            val invalidEnumLiteral = def.type == TelemetryFieldType.ENUM &&
+                available &&
+                def.enumValues.isNotEmpty() &&
+                valStr !in def.enumValues
             val incompatibleReason = when {
                 def.id.startsWith("dmiatrl.") -> "Chart indicator (excluded from Rule Studio)"
                 !def.supported -> def.unsupportedReason ?: "Unsupported field"
                 !available -> "Unavailable on this row"
+                invalidEnumLiteral -> "Enum literal '$valStr' not in allowed catalog values"
                 else -> null
             }
             items.add(
@@ -223,7 +228,7 @@ object TrajectoryRowSelector {
                     unit = def.unit,
                     actualValueDisplay = valStr,
                     isAvailable = available,
-                    isRuleCompatible = def.supported && !def.id.startsWith("dmiatrl.") && available,
+                    isRuleCompatible = def.supported && !def.id.startsWith("dmiatrl.") && available && !invalidEnumLiteral,
                     incompatibleReason = incompatibleReason
                 )
             )
@@ -258,10 +263,17 @@ object TrajectoryRowSelector {
     }
 
     /**
+     * Returns the exact set of available, rule-compatible field IDs on a row.
+     * Excludes missing, unsupported, and inspect-only (`dmiatrl.*` or non-catalog) measurements.
+     */
+    fun compatibleFieldIds(fields: List<InspectedFieldItem>): Set<String> =
+        fields.filter { it.isRuleCompatible }.mapTo(LinkedHashSet()) { it.fieldId }
+
+    /**
      * Builds a NEW **disabled** (`enabled = false`) [ResearchRule] draft strictly from the
      * **user-selected** fields in [selectedFieldIds] and the exact telemetry of [obs].
      *
-     * - Zero predefined/forced field selection.
+     * - Zero predefined/forced field list (caller passes the exact selected IDs).
      * - Unsupported, indicator (`dmiatrl.*`), or unavailable fields are strictly skipped.
      * - Direction is strictly caller-supplied (never inferred from event or future outcome).
      */

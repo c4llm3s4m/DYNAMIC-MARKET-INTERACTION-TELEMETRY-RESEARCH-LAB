@@ -65,8 +65,6 @@ import java.util.Locale
 fun OutcomesTab(
     outcomes: List<TrackedOutcome>,
     summary: OutcomeSummaryStats,
-    onCopyCsv: (String) -> Unit,
-    onShareCsv: (String) -> Unit,
     onSaveTrajectories: () -> Unit,
     onClearResolved: () -> Unit,
     onCreateRuleDraft: (ResearchRule) -> Unit = {},
@@ -130,12 +128,6 @@ fun OutcomesTab(
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        TerminalActionButton("Copy CSV", accent = TerminalPalette.TextPrimary, onClick = {
-                            onCopyCsv(OutcomeTrajectoryFormatter.buildCsv(filtered))
-                        })
-                        TerminalActionButton("Share CSV", accent = TerminalPalette.TextPrimary, onClick = {
-                            onShareCsv(OutcomeTrajectoryFormatter.buildCsv(filtered))
-                        })
                         TerminalActionButton("Save Trajectories", accent = TerminalPalette.Cyan, onClick = onSaveTrajectories)
                         TerminalActionButton(
                             "Clear Resolved",
@@ -298,13 +290,6 @@ fun OutcomesTab(
                                     TerminalFilterPill("Raw Scores", rawMode, TerminalPalette.Cyan) {
                                         showRawScoresFor = showRawScoresFor + o.outcomeId
                                     }
-                                    Spacer(modifier = Modifier.weight(1f))
-                                    TerminalActionButton("Copy CSV", accent = TerminalPalette.TextPrimary, onClick = {
-                                        onCopyCsv(OutcomeTrajectoryFormatter.buildCsv(listOf(o)))
-                                    })
-                                    TerminalActionButton("Share", accent = TerminalPalette.TextPrimary, onClick = {
-                                        onShareCsv(OutcomeTrajectoryFormatter.buildCsv(listOf(o)))
-                                    })
                                 }
 
                                 if (rawMode) {

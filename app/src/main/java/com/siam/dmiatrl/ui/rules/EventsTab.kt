@@ -42,7 +42,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.siam.dmiatrl.harvester.ExportSchemaMetadata
 import com.siam.dmiatrl.harvester.RecordedTelemetryEvent
 import com.siam.dmiatrl.harvester.TrajectoryFormatter
 import com.siam.dmiatrl.rule.ResearchRule
@@ -60,8 +59,6 @@ import java.util.Locale
 @Composable
 fun EventsTab(
     events: List<RecordedTelemetryEvent>,
-    onCopyCsv: (String) -> Unit = {},
-    onShareCsv: (String) -> Unit = {},
     onCreateRuleDraft: (ResearchRule) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -144,8 +141,6 @@ fun EventsTab(
                         event = ev,
                         expanded = expandedId == ev.eventId,
                         onToggleExpand = { expandedId = if (expandedId == ev.eventId) null else ev.eventId },
-                        onCopyCsv = { onCopyCsv(buildEventCsv(ev)) },
-                        onShareCsv = { onShareCsv(buildEventCsv(ev)) },
                         onOpenFullTrajectory = { dialogEvent = ev },
                         onSelectRow = { obs -> selectedRowObs = obs }
                     )
@@ -181,8 +176,6 @@ private fun TerminalEventCard(
     event: RecordedTelemetryEvent,
     expanded: Boolean,
     onToggleExpand: () -> Unit,
-    onCopyCsv: () -> Unit,
-    onShareCsv: () -> Unit,
     onOpenFullTrajectory: () -> Unit,
     onSelectRow: (TrajectoryRowObservation) -> Unit
 ) {
@@ -316,11 +309,8 @@ private fun TerminalEventCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.End
             ) {
-                TerminalActionButton("Copy CSV", accent = TerminalPalette.TextPrimary, onClick = onCopyCsv)
-                TerminalActionButton("Share CSV", accent = TerminalPalette.TextPrimary, onClick = onShareCsv)
-                Spacer(modifier = Modifier.weight(1f))
                 TerminalActionButton("Full Trajectory", accent = TerminalPalette.Cyan, onClick = onOpenFullTrajectory)
             }
 
@@ -440,28 +430,4 @@ private fun signedColor(text: String) = when {
     text.startsWith("+") -> TerminalPalette.Green
     text.startsWith("-") && text != "--" -> TerminalPalette.Coral
     else -> TerminalPalette.Muted
-}
-
-private fun buildEventCsv(e: RecordedTelemetryEvent): String {
-    val header = "eventId,sourceType,symbol,timeframe,triggerTsMs,status,entryPrice,struct,tact,inv,crowd,trade,oiDeltaPct,flowDeltaPct,stage,missingFields\n"
-    val n = e.numericValues
-    val row = listOf(
-        e.eventId,
-        e.sourceType.label,
-        e.symbol,
-        e.timeframe.apiValue,
-        e.triggerTimestampMs.toString(),
-        if (e.missingFields.isNotEmpty()) "PARTIAL" else e.recordingStatus.label,
-        ExportSchemaMetadata.formatCsvDouble(n["scanner.livePrice"]),
-        ExportSchemaMetadata.formatCsvDouble(n["scanner.structuralDirectionScore"]),
-        ExportSchemaMetadata.formatCsvDouble(n["scanner.tacticalDirectionScore"]),
-        ExportSchemaMetadata.formatCsvDouble(n["scanner.inventoryScore"]),
-        ExportSchemaMetadata.formatCsvDouble(n["scanner.crowdingRiskScore"]),
-        ExportSchemaMetadata.formatCsvDouble(n["scanner.tradeabilityScore"]),
-        ExportSchemaMetadata.formatCsvDouble(n["scanner.oiDeltaPercent"]),
-        ExportSchemaMetadata.formatCsvDouble(n["scanner.ofDeltaPct"]),
-        e.enumValues["scanner.confirmedStage"].orEmpty(),
-        e.missingFields.joinToString("|")
-    ).joinToString(",") { ExportSchemaMetadata.csvEscape(it) }
-    return header + row + "\n"
 }

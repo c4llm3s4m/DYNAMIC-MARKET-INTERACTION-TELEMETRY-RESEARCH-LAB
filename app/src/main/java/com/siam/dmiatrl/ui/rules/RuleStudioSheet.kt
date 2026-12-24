@@ -119,8 +119,6 @@ fun RuleStudioSheet(
     onPruneIndependent: (Int) -> Unit,
     onExportCsv: () -> Unit,
     onExportJson: () -> Unit,
-    onCopyOutcomesCsv: (String) -> Unit,
-    onShareOutcomesCsv: (String) -> Unit,
     onSaveTrajectories: () -> Unit,
     onClearResolvedOutcomes: () -> Unit,
     onToggleSymTf: () -> Unit,
@@ -443,8 +441,6 @@ fun RuleStudioSheet(
 
                             RuleStudioTab.EVENTS -> EventsTab(
                                 events = ruleEvents,
-                                onCopyCsv = onCopyOutcomesCsv,
-                                onShareCsv = onShareOutcomesCsv,
                                 onCreateRuleDraft = { seeded ->
                                     draft = seeded
                                     editingExistingId = null
@@ -458,8 +454,6 @@ fun RuleStudioSheet(
                             RuleStudioTab.OUTCOMES -> OutcomesTab(
                                 outcomes = outcomes,
                                 summary = outcomeSummary,
-                                onCopyCsv = onCopyOutcomesCsv,
-                                onShareCsv = onShareOutcomesCsv,
                                 onSaveTrajectories = onSaveTrajectories,
                                 onClearResolved = onClearResolvedOutcomes,
                                 onCreateRuleDraft = { seeded ->

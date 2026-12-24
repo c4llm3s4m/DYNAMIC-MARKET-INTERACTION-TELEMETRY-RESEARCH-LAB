@@ -52,7 +52,7 @@ class TrajectoryRowSelectionTest {
             ),
             enumValues = mapOf(
                 "scanner.confirmedStage" to "EARLY BULL",
-                "scanner.oiActiveRegime" to "EXPANSION"
+                "scanner.oiActiveRegime" to "NEW LONGS"
             ),
             booleanValues = mapOf(
                 "scanner.isChoppy" to false,
@@ -364,5 +364,75 @@ class TrajectoryRowSelectionTest {
         assertNull(TrajectoryRowSelector.fromRecordedEventRow(ev, 99))
         assertNull(TrajectoryRowSelector.fromRecordedEventRow(ev, -4))
         assertNull(TrajectoryRowSelector.fromRecordedEventRow(ev, 4))
+    }
+
+    @Test
+    fun `14 - compatibleFieldIds auto-selects all available rule-compatible fields and excludes invalid`() {
+        val ev = sampleEvent()
+        val obs = TrajectoryRowSelector.fromRecordedEventRow(ev, 0)!!
+        val inspected = TrajectoryRowSelector.buildInspectedFields(obs)
+        val autoSelected = TrajectoryRowSelector.compatibleFieldIds(inspected)
+
+        assertTrue("scanner.structuralDirectionScore" in autoSelected)
+        assertTrue("scanner.tacticalDirectionScore" in autoSelected)
+        assertTrue("scanner.confirmedStage" in autoSelected)
+        assertTrue("scanner.oiActiveRegime" in autoSelected)
+        assertTrue("scanner.isChoppy" in autoSelected)
+        assertTrue("scanner.isAPlusLongSignal" in autoSelected)
+
+        // Excluded: missing, unsupported, and inspect-only chart indicators
+        assertFalse("scanner.oiFundingRatePct" in autoSelected)
+        assertFalse("scanner.dslOnly.SR_RANGE_POS_50" in autoSelected)
+        assertFalse("dmiatrl.ravv.vwap" in autoSelected)
+    }
+
+    @Test
+    fun `15 - auto-selection draft contains exact selected conditions without silent loss`() {
+        val ev = sampleEvent()
+        val obs = TrajectoryRowSelector.fromRecordedEventRow(ev, 0)!!
+        val inspected = TrajectoryRowSelector.buildInspectedFields(obs)
+        val autoSelected = TrajectoryRowSelector.compatibleFieldIds(inspected)
+        // Simulate user deselecting one field while keeping all others
+        val afterDeselect = autoSelected - "scanner.tacticalDirectionScore"
+
+        val draft = TrajectoryRowSelector.buildDraftRuleFromObservation(
+            obs = obs,
+            selectedFieldIds = afterDeselect,
+            direction = RuleDirection.BULLISH
+        )
+        val builtIds = draft.groups.single().conditions.map { it.fieldId }.toSet()
+        assertEquals(afterDeselect, builtIds)
+        assertEquals(RuleDirection.BULLISH, draft.direction)
+        assertFalse(draft.enabled)
+        assertTrue(RuleValidator.validate(draft).isValid)
+
+        val roundTrip = RuleJsonCodec.decodeAndValidate(RuleJsonCodec.encode(draft))
+        assertTrue(roundTrip is RuleJsonCodec.DecodeResult.Ok)
+        val reloaded = (roundTrip as RuleJsonCodec.DecodeResult.Ok).rule
+        assertEquals(afterDeselect, reloaded.groups.single().conditions.map { it.fieldId }.toSet())
+    }
+
+    @Test
+    fun `16 - capture now single-observation event keeps empty pre and post arrays`() {
+        val baseTs = 1_798_120_000_000L
+        val captureNow = RecordedTelemetryEvent(
+            eventId = "now-1",
+            sourceType = ObservationSourceType.DMIATRL_LIVE_CAPTURE,
+            symbol = "BTCUSDT",
+            timeframe = Timeframe.M5,
+            triggerTimestampMs = baseTs,
+            capturedAtMs = baseTs,
+            barOpenTimeMs = baseTs,
+            barCloseTimeMs = baseTs + 299_999L,
+            isClosed = false,
+            isClosedBar = false,
+            numericValues = mapOf("scanner.livePrice" to 91_000.0, "scanner.structuralDirectionScore" to 75.0)
+        )
+        assertTrue(captureNow.preTriggerPoints.isEmpty())
+        assertTrue(captureNow.postTriggerPoints.isEmpty())
+        assertNull(TrajectoryRowSelector.fromRecordedEventRow(captureNow, -1))
+        assertNull(TrajectoryRowSelector.fromRecordedEventRow(captureNow, 1))
+        val t0 = TrajectoryRowSelector.fromRecordedEventRow(captureNow, 0)!!
+        assertEquals(75.0, t0.numericValues["scanner.structuralDirectionScore"]!!, 1e-9)
     }
 }
