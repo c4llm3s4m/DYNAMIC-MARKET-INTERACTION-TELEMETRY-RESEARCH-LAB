@@ -380,13 +380,32 @@ class SqliteHarvesterStore(private val context: Context) :
         deleted
     }
 
+    /** Streaming RFC-4180 CSV export strictly for **ML Harvest** (`independent_harvest_obs`). */
+    suspend fun exportMlHarvestCsv(out: OutputStream): Int = withContext(Dispatchers.IO) {
+        exportTableCsv(out, listOf(TABLE_INDEPENDENT))
+    }
+
+    /** Streaming JSON export strictly for **ML Harvest** (`independent_harvest_obs`). */
+    suspend fun exportMlHarvestJson(out: OutputStream): Int = withContext(Dispatchers.IO) {
+        exportTableJson(out, listOf(TABLE_INDEPENDENT), arrayKey = "mlHarvestObservations")
+    }
+
     /** Streaming RFC-4180 CSV export with schemaVersion & SHA-256 headerFingerprint. */
     suspend fun exportEventsCsv(out: OutputStream): Int = withContext(Dispatchers.IO) {
+        exportTableCsv(out, listOf(TABLE_RULE_EVENTS, TABLE_INDEPENDENT))
+    }
+
+    /** Streaming JSON export wrapped with `exportSchemaVersion` and `headerFingerprint`. */
+    suspend fun exportEventsJson(out: OutputStream): Int = withContext(Dispatchers.IO) {
+        exportTableJson(out, listOf(TABLE_RULE_EVENTS, TABLE_INDEPENDENT), arrayKey = "events")
+    }
+
+    private fun exportTableCsv(out: OutputStream, tables: List<String>): Int {
         var rows = 0
         BufferedWriter(OutputStreamWriter(out, Charsets.UTF_8)).use { w ->
             w.write(ExportSchemaMetadata.EXPORT_COLUMNS.joinToString(",") { it.first })
             w.write("\n")
-            for (table in listOf(TABLE_RULE_EVENTS, TABLE_INDEPENDENT)) {
+            for (table in tables) {
                 readableDatabase.rawQuery(
                     "SELECT payload_json FROM $table ORDER BY trigger_ts_ms ASC",
                     null
@@ -425,18 +444,17 @@ class SqliteHarvesterStore(private val context: Context) :
             }
             w.flush()
         }
-        rows
+        return rows
     }
 
-    /** Streaming JSON export wrapped with `exportSchemaVersion` and `headerFingerprint`. */
-    suspend fun exportEventsJson(out: OutputStream): Int = withContext(Dispatchers.IO) {
+    private fun exportTableJson(out: OutputStream, tables: List<String>, arrayKey: String): Int {
         var rows = 0
         BufferedWriter(OutputStreamWriter(out, Charsets.UTF_8)).use { w ->
             w.write("{\n")
             w.write("  \"exportSchemaVersion\": ${ExportSchemaMetadata.EXPORT_SCHEMA_VERSION},\n")
             w.write("  \"headerFingerprint\": \"${ExportSchemaMetadata.HEADER_FINGERPRINT}\",\n")
-            w.write("  \"events\": [\n")
-            for (table in listOf(TABLE_RULE_EVENTS, TABLE_INDEPENDENT)) {
+            w.write("  \"$arrayKey\": [\n")
+            for (table in tables) {
                 readableDatabase.rawQuery(
                     "SELECT payload_json FROM $table ORDER BY trigger_ts_ms ASC",
                     null
@@ -453,7 +471,7 @@ class SqliteHarvesterStore(private val context: Context) :
             w.write("\n  ]\n}\n")
             w.flush()
         }
-        rows
+        return rows
     }
 
     // ==================== FORWARD OUTCOME TRACKER (ISOLATED TABLES) ====================
@@ -555,24 +573,64 @@ class SqliteHarvesterStore(private val context: Context) :
 
     suspend fun exportOutcomesCsv(out: OutputStream): Int = withContext(Dispatchers.IO) {
         val list = listOutcomes(limit = 500)
-        val csv = OutcomeTrajectoryFormatter.buildCsv(list)
         BufferedWriter(OutputStreamWriter(out, Charsets.UTF_8)).use { w ->
-            w.write(csv)
+            OutcomeTrajectoryFormatter.writeCsvTo(list, w)
             w.flush()
         }
         list.size
     }
 
+    /** Streaming JSON export of tracked outcome trajectories with schema metadata & provenance. */
     suspend fun exportTrajectoriesJson(out: OutputStream): Int = withContext(Dispatchers.IO) {
-        val list = listOutcomes(limit = 500)
+        var count = 0
         BufferedWriter(OutputStreamWriter(out, Charsets.UTF_8)).use { w ->
             w.write("{\n")
             w.write("  \"exportSchemaVersion\": ${ExportSchemaMetadata.EXPORT_SCHEMA_VERSION},\n")
-            w.write("  \"outcomes\": ")
-            w.write(json.encodeToString(list))
-            w.write("\n}\n")
+            w.write("  \"headerFingerprint\": \"${ExportSchemaMetadata.HEADER_FINGERPRINT}\",\n")
+            w.write("  \"missingValueEncoding\": \"null_or_empty\",\n")
+            w.write("  \"outcomes\": [\n")
+            readableDatabase.rawQuery(
+                "SELECT outcome_id, payload_json FROM $TABLE_OUTCOMES ORDER BY triggered_at_ms DESC LIMIT 500",
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val outcomeId = c.getString(0)
+                    val header = runCatching { json.decodeFromString<TrackedOutcome>(c.getString(1)) }.getOrNull() ?: continue
+                    val pts = ArrayList<OutcomeScanPoint>()
+                    readableDatabase.rawQuery(
+                        "SELECT payload_json FROM $TABLE_OUTCOME_POINTS WHERE outcome_id = ? ORDER BY step_offset ASC",
+                        arrayOf(outcomeId)
+                    ).use { pc ->
+                        while (pc.moveToNext()) {
+                            runCatching { json.decodeFromString<OutcomeScanPoint>(pc.getString(0)) }
+                                .getOrNull()?.let(pts::add)
+                        }
+                    }
+                    if (count > 0) w.write(",\n")
+                    w.write("    ")
+                    w.write(json.encodeToString(header.copy(scanPoints = pts)))
+                    count++
+                }
+            }
+            w.write("\n  ]\n}\n")
             w.flush()
         }
-        list.size
+        count
     }
+
+    /** Streaming JSON export of a single recorded event trajectory (`t-N .. t0 .. t+N`). */
+    suspend fun exportEventTrajectoryJson(event: RecordedTelemetryEvent, out: OutputStream): Int =
+        withContext(Dispatchers.IO) {
+            BufferedWriter(OutputStreamWriter(out, Charsets.UTF_8)).use { w ->
+                w.write("{\n")
+                w.write("  \"exportSchemaVersion\": ${ExportSchemaMetadata.EXPORT_SCHEMA_VERSION},\n")
+                w.write("  \"headerFingerprint\": \"${ExportSchemaMetadata.HEADER_FINGERPRINT}\",\n")
+                w.write("  \"exportType\": \"EVENT_TRAJECTORY\",\n")
+                w.write("  \"event\": ")
+                w.write(json.encodeToString(event))
+                w.write("\n}\n")
+                w.flush()
+            }
+            event.preTriggerPoints.size + 1 + event.postTriggerPoints.size
+        }
 }

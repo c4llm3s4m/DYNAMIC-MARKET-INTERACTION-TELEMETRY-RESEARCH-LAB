@@ -108,6 +108,11 @@ object TrajectoryRowSelector {
                 val nums = LinkedHashMap<String, Double>()
                 nums.putAll(pt.numericValues.filterValues { it.isFinite() })
                 if (pt.price.isFinite() && pt.price > 0.0) nums.putIfAbsent("scanner.livePrice", pt.price)
+                val avail = when {
+                    nums.isEmpty() && pt.enumValues.isEmpty() && pt.booleanValues.isEmpty() -> TelemetryAvailability.NO_DATA
+                    pt.missingFields.isNotEmpty() || pt.enumValues.isEmpty() -> TelemetryAvailability.PARTIAL
+                    else -> TelemetryAvailability.AVAILABLE
+                }
                 TrajectoryRowObservation(
                     eventId = event.eventId,
                     observationId = "${event.eventId}:${stepLabel(stepOffset)}",
@@ -119,8 +124,11 @@ object TrajectoryRowSelector {
                     relativeStepLabel = stepLabel(stepOffset),
                     isClosed = pt.isClosed,
                     sourceType = event.sourceType,
-                    availability = if (nums.isEmpty()) TelemetryAvailability.NO_DATA else TelemetryAvailability.PARTIAL,
-                    numericValues = nums
+                    availability = avail,
+                    numericValues = nums,
+                    enumValues = pt.enumValues,
+                    booleanValues = pt.booleanValues,
+                    missingFieldIds = pt.missingFields.toSet()
                 )
             }
             else -> {
@@ -130,6 +138,11 @@ object TrajectoryRowSelector {
                 val nums = LinkedHashMap<String, Double>()
                 nums.putAll(pt.numericValues.filterValues { it.isFinite() })
                 if (pt.price.isFinite() && pt.price > 0.0) nums.putIfAbsent("scanner.livePrice", pt.price)
+                val avail = when {
+                    nums.isEmpty() && pt.enumValues.isEmpty() && pt.booleanValues.isEmpty() -> TelemetryAvailability.NO_DATA
+                    pt.missingFields.isNotEmpty() || pt.enumValues.isEmpty() -> TelemetryAvailability.PARTIAL
+                    else -> TelemetryAvailability.AVAILABLE
+                }
                 TrajectoryRowObservation(
                     eventId = event.eventId,
                     observationId = "${event.eventId}:${stepLabel(stepOffset)}",
@@ -141,8 +154,11 @@ object TrajectoryRowSelector {
                     relativeStepLabel = stepLabel(stepOffset),
                     isClosed = pt.isClosed,
                     sourceType = event.sourceType,
-                    availability = if (nums.isEmpty()) TelemetryAvailability.NO_DATA else TelemetryAvailability.PARTIAL,
-                    numericValues = nums
+                    availability = avail,
+                    numericValues = nums,
+                    enumValues = pt.enumValues,
+                    booleanValues = pt.booleanValues,
+                    missingFieldIds = pt.missingFields.toSet()
                 )
             }
         }

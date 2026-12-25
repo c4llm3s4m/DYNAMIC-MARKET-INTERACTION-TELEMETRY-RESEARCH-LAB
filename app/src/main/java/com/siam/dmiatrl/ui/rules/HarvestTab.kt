@@ -57,7 +57,6 @@ import java.util.Locale
 fun HarvestTab(
     currentSymbol: String,
     currentTimeframe: Timeframe,
-    hasLiveTelemetry: Boolean,
     rules: List<SavedRuleRecord>,
     sessions: List<HarvestSessionState>,
     storageStats: HarvesterStorageStats,
@@ -69,7 +68,6 @@ fun HarvestTab(
     skipSnapshots: Map<String, RuleSkipSnapshot> = emptyMap(),
     diskLowWarning: String? = null,
     lastNotice: String?,
-    onCaptureNow: () -> Unit,
     onStartCaptureWhen: (ResearchRule, List<String>, List<Timeframe>, HarvestSessionConfig) -> Unit,
     onStartIndependent: (List<String>, List<Timeframe>, HarvestSessionConfig) -> Unit,
     onStopSession: (String) -> Unit,
@@ -223,14 +221,8 @@ fun HarvestTab(
                         TerminalPill("$currentSymbol · ${currentTimeframe.label}", TerminalPalette.Blue)
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TerminalPrimaryButton(
-                            text = "Capture Now",
-                            enabled = hasLiveTelemetry,
-                            onClick = onCaptureNow,
-                            modifier = Modifier.weight(1f)
-                        )
                         TerminalActionButton(
-                            text = "Capture When",
+                            text = "Capture When (Rule)",
                             accent = TerminalPalette.Cyan,
                             onClick = { showCaptureWhenDialog = true },
                             modifier = Modifier.weight(1f)
@@ -241,6 +233,11 @@ fun HarvestTab(
                         accent = TerminalPalette.Green,
                         onClick = { showIndependentDialog = true },
                         modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "Single-point Capture Selected now lives in the chart Observation Inspector.",
+                        color = TerminalPalette.Muted,
+                        fontSize = 10.sp
                     )
                 }
             }
@@ -270,8 +267,8 @@ fun HarvestTab(
                     }
                     HorizontalDivider(color = TerminalPalette.BorderSubtle)
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TerminalActionButton("Export CSV", accent = TerminalPalette.TextPrimary, onClick = onExportCsv, modifier = Modifier.weight(1f))
-                        TerminalActionButton("Export JSON", accent = TerminalPalette.TextPrimary, onClick = onExportJson, modifier = Modifier.weight(1f))
+                        TerminalActionButton("ML CSV", accent = TerminalPalette.TextPrimary, onClick = onExportCsv, modifier = Modifier.weight(1f))
+                        TerminalActionButton("ML JSON", accent = TerminalPalette.TextPrimary, onClick = onExportJson, modifier = Modifier.weight(1f))
                         TerminalActionButton("Prune >30d", accent = TerminalPalette.Coral, onClick = { onPruneIndependent(30) })
                     }
                 }

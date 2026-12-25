@@ -156,14 +156,14 @@ fun ChartScreen(viewModel: ChartViewModel) {
         contract = ActivityResultContracts.CreateDocument("text/csv")
     ) { uri ->
         if (uri != null) {
-            context.contentResolver.openOutputStream(uri)?.let { viewModel.exportHarvesterCsv(it) }
+            context.contentResolver.openOutputStream(uri)?.let { viewModel.exportMlHarvestCsv(it) }
         }
     }
     val exportJsonLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
         if (uri != null) {
-            context.contentResolver.openOutputStream(uri)?.let { viewModel.exportHarvesterJson(it) }
+            context.contentResolver.openOutputStream(uri)?.let { viewModel.exportMlHarvestJson(it) }
         }
     }
     val exportTrajectoriesLauncher = rememberLauncherForActivityResult(
@@ -173,6 +173,18 @@ fun ChartScreen(viewModel: ChartViewModel) {
             context.contentResolver.openOutputStream(uri)?.let { viewModel.exportTrajectoriesJson(it) }
         }
     }
+    var pendingTrajectoryExportEvent by remember { mutableStateOf<com.siam.dmiatrl.harvester.RecordedTelemetryEvent?>(null) }
+    val exportEventTrajectoryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val ev = pendingTrajectoryExportEvent
+        pendingTrajectoryExportEvent = null
+        if (uri != null && ev != null) {
+            context.contentResolver.openOutputStream(uri)?.let { viewModel.exportEventTrajectoryJson(ev, it) }
+        }
+    }
+    var chartInspectedObs by remember { mutableStateOf<com.siam.dmiatrl.rule.TrajectoryRowObservation?>(null) }
+    var ruleStudioSeededDraft by remember { mutableStateOf<com.siam.dmiatrl.rule.ResearchRule?>(null) }
 
     // Light 1s ticker strictly for freshness age text (does not touch chart WebView)
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -421,14 +433,25 @@ fun ChartScreen(viewModel: ChartViewModel) {
             selectedBarTelemetry = selectedBarTelemetry,
             isSelectedBarHistorical = isSelectedBarHistorical,
             onSaveSnapshot = { viewModel.saveActiveSelectionObservation() },
+            onCaptureSelected = { viewModel.captureSelectedObservation() },
+            onInspectTelemetry = {
+                val obs = viewModel.buildInspectObservationForSelection()
+                if (obs != null) {
+                    chartInspectedObs = obs
+                } else {
+                    viewModel.onSelectionRejected("Telemetry for selected candle is not yet available.")
+                }
+            },
             onCreateRule = {
                 viewModel.refreshRulesAndHarvester()
+                ruleStudioSeededDraft = null
                 ruleStudioOpenCreator = true
                 ruleStudioCreateMode = CreateSubMode.VISUAL
                 ruleStudioOpenTab = RuleStudioTab.RULES
             },
             onInspectHistory = {
                 viewModel.refreshRulesAndHarvester()
+                ruleStudioSeededDraft = null
                 ruleStudioOpenCreator = true
                 ruleStudioCreateMode = CreateSubMode.HISTORY
                 ruleStudioOpenTab = RuleStudioTab.RULES
@@ -486,8 +509,8 @@ fun ChartScreen(viewModel: ChartViewModel) {
 
     val openTab = ruleStudioOpenTab
     if (openTab != null) {
-        val seedDraft = remember(openTab, chrome.selection, chrome.selectedSymbol, chrome.selectedTimeframe) {
-            viewModel.buildRuleDraftFromSelection()
+        val seedDraft = remember(openTab, ruleStudioSeededDraft, chrome.selection, chrome.selectedSymbol, chrome.selectedTimeframe) {
+            ruleStudioSeededDraft ?: viewModel.buildRuleDraftFromSelection()
         }
         RuleStudioSheet(
             initialTab = openTab,
@@ -523,14 +546,17 @@ fun ChartScreen(viewModel: ChartViewModel) {
             onDuplicateRule = { id -> viewModel.duplicateRule(id) },
             onDeleteRule = { id -> viewModel.deleteRule(id) },
             onLoadRevisions = { id -> viewModel.loadRuleRevisions(id) },
-            onCaptureNow = { viewModel.captureNow() },
             onStartCaptureWhen = { r, s, t, c -> viewModel.startCaptureWhen(r, s, t, c) },
             onStartIndependent = { s, t, c -> viewModel.startIndependentHarvest(s, t, c) },
             onStopSession = { id -> viewModel.stopHarvestSession(id) },
             onPruneIndependent = { days -> viewModel.pruneIndependentHarvest(days) },
-            onExportCsv = { exportCsvLauncher.launch("dmiatrl_harvester_export.csv") },
-            onExportJson = { exportJsonLauncher.launch("dmiatrl_harvester_export.json") },
+            onExportCsv = { exportCsvLauncher.launch("dmiatrl_ml_harvest.csv") },
+            onExportJson = { exportJsonLauncher.launch("dmiatrl_ml_harvest.json") },
             onSaveTrajectories = { exportTrajectoriesLauncher.launch("dmiatrl_trajectories.json") },
+            onExportEventTrajectory = { ev ->
+                pendingTrajectoryExportEvent = ev
+                exportEventTrajectoryLauncher.launch("dmiatrl_trajectory_${ev.symbol}_${ev.eventId}.json")
+            },
             onClearResolvedOutcomes = { viewModel.clearResolvedOutcomes() },
             onToggleSymTf = { viewModel.toggleHistoryFilterSymbolTf() },
             onSetDateFilterDays = { viewModel.setHistoryDateFilterDays(it) },
@@ -539,8 +565,25 @@ fun ChartScreen(viewModel: ChartViewModel) {
             },
             onDismiss = {
                 ruleStudioOpenCreator = false
+                ruleStudioSeededDraft = null
                 ruleStudioOpenTab = null
             }
+        )
+    }
+
+    val inspectedFromChart = chartInspectedObs
+    if (inspectedFromChart != null) {
+        com.siam.dmiatrl.ui.rules.RowTelemetryInspectorDialog(
+            observation = inspectedFromChart,
+            onCreateRuleDraft = { draft ->
+                chartInspectedObs = null
+                viewModel.refreshRulesAndHarvester()
+                ruleStudioSeededDraft = draft
+                ruleStudioOpenCreator = true
+                ruleStudioCreateMode = CreateSubMode.VISUAL
+                ruleStudioOpenTab = RuleStudioTab.RULES
+            },
+            onDismiss = { chartInspectedObs = null }
         )
     }
 }

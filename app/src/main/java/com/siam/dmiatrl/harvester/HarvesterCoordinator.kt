@@ -78,7 +78,8 @@ class HarvesterCoordinator(
     private data class RingEntry(
         val frame: EvalTelemetryFrame,
         val barOpenTimeMs: Long,
-        val isClosed: Boolean
+        val isClosed: Boolean,
+        val missingFields: List<String> = emptyList()
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -130,6 +131,9 @@ class HarvesterCoordinator(
     // Single source of truth: pinned immutable snapshots of currently enabled rules.
     private val pinnedEnabledRules = ConcurrentHashMap<String, ResearchRule>()
     private val pinnedSessionRules = ConcurrentHashMap<String, ResearchRule>()
+    // Per-rule bounded recording configuration set via Capture When (falls back to default config).
+    private val ruleRecordingConfigs = ConcurrentHashMap<String, HarvestSessionConfig>()
+    private val ruleSessionIds = ConcurrentHashMap<String, String>()
 
     init {
         scope.launch {
@@ -240,18 +244,30 @@ class HarvesterCoordinator(
         _lastNotice.value = null
     }
 
-    /** Explicit **Capture Now** action — records Card 1–9 telemetry (zero indicators). */
+    /**
+     * Explicit **Capture Now** action — records Card 1–9 telemetry (zero indicators).
+     *
+     * Source provenance rules:
+     * - [isHistoricalSelection] = true -> `DMIATRL_HISTORICAL_RECONSTRUCTION` (uses causal bar state;
+     *   [observationTimestampMs] preserves exact historical candle timestamp).
+     * - [isHistoricalSelection] = false -> `DMIATRL_LIVE_CAPTURE` (never falsely marks a live capture
+     *   as historical merely because its candle is closed).
+     */
     fun captureNow(
         state: FullTelemetryState,
         isClosed: Boolean,
         symbolCapturedAtMs: Long = System.currentTimeMillis(),
+        isHistoricalSelection: Boolean = false,
+        observationTimestampMs: Long = symbolCapturedAtMs,
+        selectionType: String = "LIVE_CHART",
+        ohlcv: CandleOhlcvSummary? = null,
         notes: String = ""
     ) {
         val barCloseMs = state.barOpenTimeMs + state.timeframe.durationMs - 1L
         val verifiedClosed = isClosed && ClosedBarSelector.isBarClosed(barCloseMs, symbolCapturedAtMs)
         val elapsed = ClosedBarSelector.barElapsedRatio(state.barOpenTimeMs, barCloseMs, symbolCapturedAtMs)
         val (nums, enums, bools, missing, avail) = buildTelemetryPayload(state)
-        val source = if (verifiedClosed) {
+        val source = if (isHistoricalSelection) {
             ObservationSourceType.DMIATRL_HISTORICAL_RECONSTRUCTION
         } else {
             ObservationSourceType.DMIATRL_LIVE_CAPTURE
@@ -261,7 +277,7 @@ class HarvesterCoordinator(
             sourceType = source,
             symbol = state.symbol,
             timeframe = state.timeframe,
-            triggerTimestampMs = symbolCapturedAtMs,
+            triggerTimestampMs = observationTimestampMs,
             capturedAtMs = symbolCapturedAtMs,
             barOpenTimeMs = state.barOpenTimeMs,
             barCloseTimeMs = barCloseMs,
@@ -279,11 +295,13 @@ class HarvesterCoordinator(
             numericValues = nums,
             enumValues = enums,
             booleanValues = bools,
+            selectionType = selectionType,
+            observationOhlcv = ohlcv,
             notes = notes
         )
         scope.launch {
             store.upsertRuleEvent(event)
-            _lastNotice.value = "Captured ${state.symbol} ${state.timeframe.label} (${source.label})."
+            _lastNotice.value = "Captured ${state.symbol} ${state.timeframe.label} (${source.label}, $selectionType)."
             refreshState()
         }
     }
@@ -305,15 +323,36 @@ class HarvesterCoordinator(
             return
         }
         val nowMs = System.currentTimeMillis()
+        val cleanSymbols = symbols.map { it.trim().uppercase() }.filter { it.isNotEmpty() }.distinct()
+        val cleanTfs = timeframes.distinct().ifEmpty { listOfNotNull(rule.timeframeScope) }
+        val sessionId = "cw-${UUID.randomUUID().toString().take(8)}"
         scope.launch {
             val pinned = ruleStore.getRevision(rule.id, rule.revision)?.rule ?: rule
             pinnedEnabledRules[pinned.id] = pinned
+            ruleRecordingConfigs[pinned.id] = bounded
+            ruleSessionIds[pinned.id] = sessionId
+            pinnedSessionRules[sessionId] = pinned
             ruleStore.setRuleEnabled(pinned.id, true, nowMs)
-            if (symbols.isNotEmpty() && _universeMode.value == UniverseMode.CHART_ONLY) {
-                setCustomSymbols((_customSymbols.value + symbols).distinct())
+            val session = HarvestSessionState(
+                sessionId = sessionId,
+                mode = HarvestSessionMode.CAPTURE_WHEN,
+                status = HarvestSessionStatus.RUNNING,
+                ruleId = pinned.id,
+                ruleRevision = pinned.revision,
+                ruleName = pinned.name,
+                pinnedRule = pinned,
+                symbols = cleanSymbols,
+                timeframes = cleanTfs,
+                config = bounded,
+                startedAtMs = nowMs,
+                updatedAtMs = nowMs
+            )
+            store.upsertSession(session)
+            if (cleanSymbols.isNotEmpty() && _universeMode.value == UniverseMode.CHART_ONLY) {
+                setCustomSymbols((_customSymbols.value + cleanSymbols).distinct())
                 setUniverseMode(UniverseMode.CUSTOM_SYMBOLS)
             }
-            _lastNotice.value = "Enabled '${pinned.name}' (pinned v${pinned.revision}) on unified scan loop."
+            _lastNotice.value = "Enabled '${pinned.name}' (v${pinned.revision}) · pre=${bounded.preTriggerPoints} post=${bounded.postTriggerPoints} every ${bounded.samplingIntervalMs / 1000L}s."
             refreshState()
             ensureBackgroundPollerState()
         }
@@ -355,6 +394,12 @@ class HarvesterCoordinator(
         val nowMs = System.currentTimeMillis()
         val target = _sessions.value.firstOrNull { it.sessionId == sessionId } ?: return
         pinnedSessionRules.remove(sessionId)
+        target.ruleId?.let { rid ->
+            if (ruleSessionIds[rid] == sessionId) {
+                ruleSessionIds.remove(rid)
+                ruleRecordingConfigs.remove(rid)
+            }
+        }
         scope.launch {
             val stopped = target.copy(status = HarvestSessionStatus.STOPPED, updatedAtMs = nowMs)
             store.upsertSession(stopped)
@@ -547,25 +592,39 @@ class HarvesterCoordinator(
         val priorFrames = priorEntries.map { it.frame }
         val livePriceNow = nums["scanner.livePrice"] ?: state.livePrice
 
-        // 1. Incremental post-trigger collectors
+        // 1. Incremental post-trigger collectors (honors samplingIntervalMs & deduplicates samples)
         val matchingCollectors = activePostCollectors.values.filter {
             it.symbol == state.symbol && it.timeframe == state.timeframe
         }
         for (ev in matchingCollectors) {
+            val lastTs = ev.postTriggerPoints.lastOrNull()?.timestampMs ?: ev.triggerTimestampMs
+            val minGap = ev.samplingIntervalMs.coerceAtLeast(0L)
+            if (symbolCapturedAtMs <= lastTs) continue
+            if (minGap > 0L && symbolCapturedAtMs - lastTs < minGap) continue
+            val isDuplicate = ev.postTriggerPoints.any {
+                it.timestampMs == symbolCapturedAtMs && it.barOpenTimeMs == state.barOpenTimeMs
+            }
+            if (isDuplicate) continue
             val pt = TrajectoryPoint(
                 timestampMs = symbolCapturedAtMs,
                 barOpenTimeMs = state.barOpenTimeMs,
                 isClosed = verifiedClosed,
                 price = livePriceNow,
-                numericValues = nums.filterKeys { it in CORE_TRAJECTORY_KEYS }
+                numericValues = nums.filterValues { it.isFinite() },
+                enumValues = enums.filterValues { it.isNotBlank() },
+                booleanValues = bools,
+                missingFields = missing
             )
-            val nextPost = (ev.postTriggerPoints + pt).take(ev.targetPostPoints.coerceAtMost(30))
+            val nextPost = (ev.postTriggerPoints + pt)
+                .sortedBy { it.timestampMs }
+                .take(ev.targetPostPoints.coerceAtMost(30))
             val done = nextPost.size >= ev.targetPostPoints
+            val anyMissing = ev.missingFields.isNotEmpty() || nextPost.any { it.missingFields.isNotEmpty() }
             val updated = ev.copy(
                 postTriggerPoints = nextPost,
                 recordingStatus = when {
                     !done -> RecordingStatus.COLLECTING_POST
-                    ev.missingFields.isNotEmpty() -> RecordingStatus.PARTIAL
+                    anyMissing -> RecordingStatus.PARTIAL
                     else -> RecordingStatus.COMPLETE
                 }
             )
@@ -573,16 +632,17 @@ class HarvesterCoordinator(
             scope.launch { store.upsertRuleEvent(updated) }
         }
 
-        // 2. Update PENDING forward outcomes
+        // 2. Update PENDING forward outcomes (preserves NEUTRAL raw excursions; dedupes timestamps)
         val matchingOutcomes = activeOutcomes.values.filter {
             it.status == OutcomeStatus.PENDING && it.symbol == state.symbol && it.timeframe == state.timeframe
         }
         for (o in matchingOutcomes) {
+            val expired = symbolCapturedAtMs >= o.expiresAtMs
             val nextPostOffset = o.postCount + 1
             val pt = buildOutcomePoint(o.outcomeId, nextPostOffset, symbolCapturedAtMs, state.barOpenTimeMs, verifiedClosed, livePriceNow, nums, enums, bools)
             val rawRet = OutcomeMath.computeRawReturnPct(o.entryPrice, livePriceNow)
             val edge = OutcomeMath.computeDirectionalEdgePct(o.direction, rawRet)
-            val expired = symbolCapturedAtMs >= o.expiresAtMs
+            val excursion = OutcomeMath.computeExcursionPct(o.direction, rawRet)
             val updatedOutcome = o.copy(
                 status = if (expired) OutcomeStatus.RESOLVED else OutcomeStatus.PENDING,
                 resolvedAtMs = if (expired) symbolCapturedAtMs else null,
@@ -590,8 +650,8 @@ class HarvesterCoordinator(
                 exitPrice = if (expired) livePriceNow else null,
                 rawReturnPct = rawRet,
                 directionalEdgePct = edge,
-                mfePct = OutcomeMath.updatedMfe(o.mfePct, edge),
-                maePct = OutcomeMath.updatedMae(o.maePct, edge),
+                mfePct = OutcomeMath.updatedMfe(o.mfePct, excursion),
+                maePct = OutcomeMath.updatedMae(o.maePct, excursion),
                 postCount = nextPostOffset
             )
             if (expired) activeOutcomes.remove(o.outcomeId) else activeOutcomes[o.outcomeId] = updatedOutcome
@@ -667,15 +727,16 @@ class HarvesterCoordinator(
                         continue
                     }
                     val cdKey = "${ruleSnap.id}|$key"
+                    val ruleCfg = ruleRecordingConfigs[ruleSnap.id] ?: HarvestSessionConfig()
                     val decision = evaluateWithSkipAndCooldown(
                         rule = ruleSnap,
                         latest = frame,
                         priorHistory = priorFrames,
                         cooldownKey = cdKey,
                         cooldownMap = cooldownRemaining,
-                        sessionCooldownScans = ruleSnap.cooldownScans,
+                        sessionCooldownScans = ruleCfg.cooldownScans,
                         activeCollectorCount = activePostCollectors.size,
-                        maxConcurrentRecordings = DEFAULT_MAX_COLLECTORS,
+                        maxConcurrentRecordings = maxOf(DEFAULT_MAX_COLLECTORS, ruleCfg.maxConcurrentRecordings),
                         skipTracker = skipTracker,
                         nowMs = symbolCapturedAtMs
                     )
@@ -690,7 +751,7 @@ class HarvesterCoordinator(
         // 4. Push latest frame into unified bounded ring buffer AFTER evaluation (no self-lookback).
         synchronized(buf) {
             while (buf.size >= activeRingCap) buf.removeFirst()
-            buf.addLast(RingEntry(frame, state.barOpenTimeMs, verifiedClosed))
+            buf.addLast(RingEntry(frame, state.barOpenTimeMs, verifiedClosed, missing))
         }
     }
 
@@ -708,19 +769,29 @@ class HarvesterCoordinator(
         avail: TelemetryAvailability,
         priorEntries: List<RingEntry>
     ) {
-        val preLimit = 5
-        val postTarget = 5
-        val prePts = priorEntries.takeLast(preLimit).map { entry ->
-            TrajectoryPoint(
-                timestampMs = entry.frame.timestampMs,
-                barOpenTimeMs = entry.barOpenTimeMs,
-                isClosed = entry.isClosed,
-                price = entry.frame.getNumeric("scanner.livePrice") ?: 0.0,
-                numericValues = entry.frame.numericValues.filterKeys { it in CORE_TRAJECTORY_KEYS }
-            )
-        }
+        val cfg = (ruleRecordingConfigs[ruleSnap.id] ?: HarvestSessionConfig()).bounded()
+        val sessionId = ruleSessionIds[ruleSnap.id]
+        val preLimit = cfg.preTriggerPoints
+        val postTarget = cfg.postTriggerPoints
+        val preSlice = if (preLimit > 0) priorEntries.takeLast(preLimit) else emptyList()
+        val prePts = preSlice
+            .sortedBy { it.frame.timestampMs }
+            .distinctBy { it.frame.timestampMs to it.barOpenTimeMs }
+            .map { entry ->
+                TrajectoryPoint(
+                    timestampMs = entry.frame.timestampMs,
+                    barOpenTimeMs = entry.barOpenTimeMs,
+                    isClosed = entry.isClosed,
+                    price = entry.frame.getNumeric("scanner.livePrice") ?: 0.0,
+                    numericValues = entry.frame.numericValues.filterValues { it.isFinite() },
+                    enumValues = entry.frame.enumValues.filterValues { it.isNotBlank() },
+                    booleanValues = entry.frame.booleanValues,
+                    missingFields = entry.missingFields
+                )
+            }
         val ev = RecordedTelemetryEvent(
             eventId = "ev-${UUID.randomUUID().toString().take(12)}",
+            sessionId = sessionId,
             sourceType = ObservationSourceType.RULE_TRIGGERED_CAPTURE,
             ruleId = ruleSnap.id,
             ruleRevision = ruleSnap.revision,
@@ -747,19 +818,29 @@ class HarvesterCoordinator(
             enumValues = enums,
             booleanValues = bools,
             preTriggerPoints = prePts,
-            targetPostPoints = postTarget
+            targetPrePoints = preLimit,
+            targetPostPoints = postTarget,
+            samplingIntervalMs = cfg.samplingIntervalMs,
+            selectionType = "RULE_TRIGGER"
         )
         if (postTarget > 0) activePostCollectors[ev.eventId] = ev
         store.upsertRuleEvent(ev)
+        if (sessionId != null) {
+            _sessions.value.firstOrNull { it.sessionId == sessionId }?.let { s ->
+                store.upsertSession(s.copy(recordedCount = s.recordedCount + 1, updatedAtMs = symbolCapturedAtMs))
+            }
+        }
 
         // Seed forward TrackedOutcome + t-pre..t-1 + t0 scan points immediately.
         val outcomeId = "out-${UUID.randomUUID().toString().take(12)}"
         val trackMins = ruleSnap.trackOutcomeMinutes.coerceIn(1, 1440)
         val entryPx = nums["scanner.livePrice"] ?: state.livePrice
-        val preSlice = priorEntries.takeLast(preLimit)
-        val preOutcomePts = preSlice.mapIndexed { idx, entry ->
+        val cleanPre = preSlice
+            .sortedBy { it.frame.timestampMs }
+            .distinctBy { it.frame.timestampMs to it.barOpenTimeMs }
+        val preOutcomePts = cleanPre.mapIndexed { idx, entry ->
             buildOutcomePoint(
-                outcomeId, idx - preSlice.size, entry.frame.timestampMs, entry.barOpenTimeMs, entry.isClosed,
+                outcomeId, idx - cleanPre.size, entry.frame.timestampMs, entry.barOpenTimeMs, entry.isClosed,
                 entry.frame.getNumeric("scanner.livePrice") ?: 0.0,
                 entry.frame.numericValues, entry.frame.enumValues, entry.frame.booleanValues
             )
@@ -806,8 +887,12 @@ class HarvesterCoordinator(
 
     suspend fun exportCsv(out: OutputStream): Int = store.exportEventsCsv(out)
     suspend fun exportJson(out: OutputStream): Int = store.exportEventsJson(out)
+    suspend fun exportMlHarvestCsv(out: OutputStream): Int = store.exportMlHarvestCsv(out)
+    suspend fun exportMlHarvestJson(out: OutputStream): Int = store.exportMlHarvestJson(out)
     suspend fun exportOutcomesCsv(out: OutputStream): Int = store.exportOutcomesCsv(out)
     suspend fun exportTrajectoriesJson(out: OutputStream): Int = store.exportTrajectoriesJson(out)
+    suspend fun exportEventTrajectoryJson(event: RecordedTelemetryEvent, out: OutputStream): Int =
+        store.exportEventTrajectoryJson(event, out)
 
     private fun buildOutcomePoint(
         outcomeId: String,
@@ -846,7 +931,7 @@ class HarvesterCoordinator(
             consensusLabel = enums["scanner.consensusState"],
             tradeabilityTier = enums["scanner.tradeabilityTier"],
             exitFlag = exitFlag,
-            numericValues = nums.filterKeys { it in CORE_TRAJECTORY_KEYS }
+            numericValues = nums.filterValues { it.isFinite() }
         )
     }
 

@@ -435,4 +435,80 @@ class TrajectoryRowSelectionTest {
         val t0 = TrajectoryRowSelector.fromRecordedEventRow(captureNow, 0)!!
         assertEquals(75.0, t0.numericValues["scanner.structuralDirectionScore"]!!, 1e-9)
     }
+
+    @Test
+    fun `17 - pre and post trajectory rows preserve enums booleans missing fields and real delta seconds`() {
+        val baseTs = 1_798_120_000_000L
+        val ev = RecordedTelemetryEvent(
+            eventId = "ev-full-1",
+            sourceType = ObservationSourceType.RULE_TRIGGERED_CAPTURE,
+            symbol = "ETHUSDT",
+            timeframe = Timeframe.M15,
+            triggerTimestampMs = baseTs,
+            capturedAtMs = baseTs,
+            barOpenTimeMs = baseTs - 900_000L,
+            barCloseTimeMs = baseTs - 1L,
+            isClosed = true,
+            isClosedBar = true,
+            numericValues = mapOf("scanner.livePrice" to 3_200.0, "scanner.structuralDirectionScore" to 70.0),
+            enumValues = mapOf("scanner.confirmedStage" to "EARLY BULL"),
+            preTriggerPoints = listOf(
+                TrajectoryPoint(
+                    timestampMs = baseTs - 45_000L,
+                    barOpenTimeMs = baseTs - 900_000L,
+                    isClosed = false,
+                    price = 3_180.0,
+                    numericValues = mapOf("scanner.livePrice" to 3_180.0, "scanner.structuralDirectionScore" to 62.0),
+                    enumValues = mapOf(
+                        "scanner.confirmedStage" to "RANGEBOUND / ROTATION",
+                        "scanner.oiActiveRegime" to "NEW LONGS",
+                        "scanner.ofActiveRegime" to "ASK ABSORPTION"
+                    ),
+                    booleanValues = mapOf("scanner.isChoppy" to false),
+                    missingFields = listOf("Card 3 SMPE")
+                )
+            ),
+            postTriggerPoints = listOf(
+                TrajectoryPoint(
+                    timestampMs = baseTs + 30_000L,
+                    barOpenTimeMs = baseTs,
+                    isClosed = false,
+                    price = 3_220.0,
+                    numericValues = mapOf("scanner.livePrice" to 3_220.0, "scanner.structuralDirectionScore" to 76.0),
+                    enumValues = mapOf("scanner.confirmedStage" to "ESTABLISHED BULL")
+                )
+            )
+        )
+
+        val formatted = com.siam.dmiatrl.harvester.TrajectoryFormatter.formatRows(ev)
+        assertEquals(3, formatted.size)
+        assertEquals("-45s", formatted[0].deltaStepLabel)
+        assertEquals("PRE", formatted[0].roleLabel)
+        assertEquals("RANGEBOUND / ROTATION", formatted[0].stageText)
+        assertEquals("NEW LONGS / ASK ABSORPTION", formatted[0].oiFlowRegimeText)
+        assertEquals("1 miss", formatted[0].flagsText)
+        assertEquals("TRIG", formatted[1].deltaStepLabel)
+        assertEquals("TRIGGER", formatted[1].roleLabel)
+        assertEquals("+30s", formatted[2].deltaStepLabel)
+        assertEquals("POST", formatted[2].roleLabel)
+        assertEquals("ESTABLISHED BULL", formatted[2].stageText)
+
+        val preObs = TrajectoryRowSelector.fromRecordedEventRow(ev, -1)!!
+        assertEquals("RANGEBOUND / ROTATION", preObs.enumValues["scanner.confirmedStage"])
+        assertEquals(false, preObs.booleanValues["scanner.isChoppy"])
+        assertTrue("Card 3 SMPE" in preObs.missingFieldIds)
+
+        val draft = TrajectoryRowSelector.buildDraftRuleFromObservation(
+            obs = preObs,
+            selectedFieldIds = setOf("scanner.structuralDirectionScore", "scanner.confirmedStage", "scanner.isChoppy"),
+            direction = RuleDirection.BEARISH
+        )
+        assertFalse(draft.enabled)
+        assertEquals(RuleDirection.BEARISH, draft.direction)
+        val conds = draft.groups.single().conditions.associateBy { it.fieldId }
+        assertEquals(62.0, conds["scanner.structuralDirectionScore"]!!.numericValue!!, 1e-9)
+        assertEquals("RANGEBOUND / ROTATION", conds["scanner.confirmedStage"]!!.enumValue)
+        assertEquals(false, conds["scanner.isChoppy"]!!.booleanValue)
+        assertTrue(RuleValidator.validate(draft).isValid)
+    }
 }

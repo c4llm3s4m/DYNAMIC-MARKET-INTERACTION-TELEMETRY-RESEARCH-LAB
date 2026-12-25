@@ -221,6 +221,13 @@ fun CreateVisualBuilderTab(
         if (draft.provenance != null) {
             item {
                 val p = draft.provenance
+                val extras = buildList {
+                    p.sourceClassification?.takeIf { it.isNotBlank() }?.let { add(it) }
+                    p.relativeStepLabel?.takeIf { it.isNotBlank() }?.let { add("row=$it") }
+                    p.sourceEventId?.takeIf { it.isNotBlank() }?.let { add("ev=$it") }
+                    p.referenceTimestampMs?.let { add("ts=${com.siam.dmiatrl.ui.utils.FormatUtils.formatTimestampUtc(it)}") }
+                    if (p.selectedObservationIds.isNotEmpty()) add("${p.selectedObservationIds.size} obs")
+                }
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
@@ -228,7 +235,7 @@ fun CreateVisualBuilderTab(
                 ) {
                     Text(
                         text = "Anchor: ${p.selectionType} · ${p.symbol} ${p.timeframe.label} · ${p.telemetryAvailability.label}" +
-                            (if (p.selectedObservationIds.isNotEmpty()) " · ${p.selectedObservationIds.size} obs" else ""),
+                            (if (extras.isNotEmpty()) " · ${extras.joinToString(" · ")}" else ""),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)

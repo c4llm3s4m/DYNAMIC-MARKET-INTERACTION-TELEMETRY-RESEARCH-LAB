@@ -101,14 +101,29 @@ object OutcomeMath {
         }
     }
 
-    fun updatedMfe(prevMfe: Double?, edgePct: Double?): Double? {
-        if (edgePct == null || !edgePct.isFinite()) return prevMfe
-        return if (prevMfe == null || !prevMfe.isFinite()) edgePct else maxOf(prevMfe, edgePct)
+    /**
+     * Value tracked for MFE/MAE excursion bounds:
+     * - `BULLISH` / `BEARISH`: directional edge (`+raw` / `-raw`).
+     * - `NEUTRAL`: raw directional price return (`rawReturnPct`) so price excursions are preserved
+     *   while [computeDirectionalEdgePct] remains `null` (excluded from win rate / avg edge).
+     */
+    fun computeExcursionPct(direction: RuleDirection, rawReturnPct: Double?): Double? {
+        if (rawReturnPct == null || !rawReturnPct.isFinite()) return null
+        return when (direction) {
+            RuleDirection.BULLISH -> rawReturnPct
+            RuleDirection.BEARISH -> -rawReturnPct
+            RuleDirection.NEUTRAL -> rawReturnPct
+        }
     }
 
-    fun updatedMae(prevMae: Double?, edgePct: Double?): Double? {
-        if (edgePct == null || !edgePct.isFinite()) return prevMae
-        return if (prevMae == null || !prevMae.isFinite()) edgePct else minOf(prevMae, edgePct)
+    fun updatedMfe(prevMfe: Double?, excursionPct: Double?): Double? {
+        if (excursionPct == null || !excursionPct.isFinite()) return prevMfe
+        return if (prevMfe == null || !prevMfe.isFinite()) excursionPct else maxOf(prevMfe, excursionPct)
+    }
+
+    fun updatedMae(prevMae: Double?, excursionPct: Double?): Double? {
+        if (excursionPct == null || !excursionPct.isFinite()) return prevMae
+        return if (prevMae == null || !prevMae.isFinite()) excursionPct else minOf(prevMae, excursionPct)
     }
 
     fun computeSummary(outcomes: List<TrackedOutcome>): OutcomeSummaryStats {

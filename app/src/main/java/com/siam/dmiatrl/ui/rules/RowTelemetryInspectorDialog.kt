@@ -75,7 +75,12 @@ fun RowTelemetryInspectorDialog(
     var mode by remember { mutableStateOf(InspectorMode.INSPECT) }
     var searchQuery by remember { mutableStateOf("") }
     var availableOnly by remember { mutableStateOf(true) }
-    var selectedFieldIds by remember(observation.observationId) { mutableStateOf(compatibleIds) }
+    var selectedFieldIds by remember(
+        observation.eventId,
+        observation.observationId,
+        observation.stepOffset,
+        observation.timestampMs
+    ) { mutableStateOf(compatibleIds) }
     var direction by remember { mutableStateOf(RuleDirection.NEUTRAL) }
     val filteredGrouped = remember(allFields, searchQuery, availableOnly, mode) {
         val q = searchQuery.trim().lowercase(Locale.US)

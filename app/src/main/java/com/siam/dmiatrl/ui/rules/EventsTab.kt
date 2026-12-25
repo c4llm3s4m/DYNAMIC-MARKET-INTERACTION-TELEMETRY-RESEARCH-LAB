@@ -59,6 +59,7 @@ import java.util.Locale
 @Composable
 fun EventsTab(
     events: List<RecordedTelemetryEvent>,
+    onExportTrajectory: ((RecordedTelemetryEvent) -> Unit)? = null,
     onCreateRuleDraft: (ResearchRule) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -126,7 +127,7 @@ fun EventsTab(
                 Text("NO TRIGGER EVENTS", color = TerminalPalette.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Start Capture When on a saved rule or run Capture Now from ML Harvest.",
+                    text = "Enable a rule / start Capture When for trajectories, or select a candle on the chart and tap Capture Selected.",
                     color = TerminalPalette.Muted,
                     fontSize = 12.sp
                 )
@@ -153,6 +154,7 @@ fun EventsTab(
     if (target != null) {
         TrajectoryDialog(
             event = target,
+            onExportTrajectory = onExportTrajectory?.let { cb -> { cb(target) } },
             onCreateRuleDraft = onCreateRuleDraft,
             onDismiss = { dialogEvent = null }
         )
@@ -377,7 +379,16 @@ private fun TerminalEventCard(
                                 val stepOffset = idx - event.preTriggerPoints.size
                                 val oiColor = signedColor(r.oiDeltaText)
                                 val flColor = signedColor(r.flowText)
-                                val rowBg = if (r.isTriggerRow) TerminalPalette.Cyan.copy(alpha = 0.08f) else TerminalPalette.InnerBg
+                                val accentColor = when {
+                                    r.isTriggerRow -> TerminalPalette.Cyan
+                                    stepOffset < 0 -> TerminalPalette.Amber.copy(alpha = 0.7f)
+                                    else -> TerminalPalette.Green.copy(alpha = 0.7f)
+                                }
+                                val rowBg = when {
+                                    r.isTriggerRow -> TerminalPalette.Cyan.copy(alpha = 0.10f)
+                                    stepOffset < 0 -> TerminalPalette.Amber.copy(alpha = 0.04f)
+                                    else -> TerminalPalette.InnerBg
+                                }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -388,12 +399,10 @@ private fun TerminalEventCard(
                                                 ?.let(onSelectRow)
                                         }
                                         .drawBehind {
-                                            if (r.isTriggerRow) {
-                                                drawRect(
-                                                    color = TerminalPalette.Cyan,
-                                                    size = Size(width = 3.dp.toPx(), height = size.height)
-                                                )
-                                            }
+                                            drawRect(
+                                                color = accentColor,
+                                                size = Size(width = 3.dp.toPx(), height = size.height)
+                                            )
                                         }
                                         .padding(horizontal = 8.dp, vertical = 6.dp),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -408,10 +417,10 @@ private fun TerminalEventCard(
                                         Text(r.flowText, style = TerminalNumStyle.copy(color = flColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold))
                                         Text(r.buySellText, style = TerminalNumStyle.copy(color = TerminalPalette.TextSecondary, fontSize = 9.sp))
                                     }
-                                    Text(if (r.isTriggerRow) (stage ?: "--") else "--", color = TerminalPalette.TextPrimary, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(96.dp))
-                                    Text(if (r.isTriggerRow) "${oiRegime ?: "--"} / ${flowRegime ?: "--"}" else "--", color = TerminalPalette.TextSecondary, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(106.dp))
+                                    Text(r.stageText, color = TerminalPalette.TextPrimary, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(96.dp))
+                                    Text(r.oiFlowRegimeText, color = TerminalPalette.TextSecondary, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(106.dp))
                                     Text(
-                                        if (r.isTriggerRow) "${enums["scanner.consensusState"] ?: "--"}\n${enums["scanner.tradeabilityTier"] ?: "--"}" else "--",
+                                        r.consensusTierText,
                                         color = TerminalPalette.TextSecondary, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(108.dp)
                                     )
                                     Text(r.flagsText, color = if (r.flagsText.contains("miss")) TerminalPalette.Amber else TerminalPalette.Green, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, modifier = Modifier.width(64.dp))

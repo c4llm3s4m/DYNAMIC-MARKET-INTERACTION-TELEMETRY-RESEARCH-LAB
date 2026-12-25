@@ -61,12 +61,25 @@ data class HarvestSessionConfig(
 }
 
 @Serializable
+data class CandleOhlcvSummary(
+    val open: Double,
+    val high: Double,
+    val low: Double,
+    val close: Double,
+    val volume: Double,
+    val isClosed: Boolean
+)
+
+@Serializable
 data class TrajectoryPoint(
     val timestampMs: Long,
     val barOpenTimeMs: Long,
     val isClosed: Boolean,
     val price: Double,
-    val numericValues: Map<String, Double> = emptyMap()
+    val numericValues: Map<String, Double> = emptyMap(),
+    val enumValues: Map<String, String> = emptyMap(),
+    val booleanValues: Map<String, Boolean> = emptyMap(),
+    val missingFields: List<String> = emptyList()
 )
 
 @Serializable
@@ -118,7 +131,11 @@ data class RecordedTelemetryEvent(
     val booleanValues: Map<String, Boolean> = emptyMap(),
     val preTriggerPoints: List<TrajectoryPoint> = emptyList(),
     val postTriggerPoints: List<TrajectoryPoint> = emptyList(),
+    val targetPrePoints: Int = 0,
     val targetPostPoints: Int = 0,
+    val samplingIntervalMs: Long = 0L,
+    val selectionType: String? = null,
+    val observationOhlcv: CandleOhlcvSummary? = null,
     val notes: String = ""
 )
 

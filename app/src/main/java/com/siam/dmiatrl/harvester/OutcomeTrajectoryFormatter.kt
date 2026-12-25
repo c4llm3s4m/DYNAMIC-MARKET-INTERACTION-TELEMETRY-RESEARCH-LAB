@@ -68,9 +68,15 @@ object OutcomeTrajectoryFormatter {
     }
 
     fun buildCsv(outcomes: List<TrackedOutcome>): String = buildString(outcomes.size * 256 + 128) {
-        append("outcomeId,eventId,ruleId,ruleRevision,ruleName,direction,symbol,timeframe,status,triggeredAtMs,expiresAtMs,resolvedAtMs,entryPrice,exitPrice,rawReturnPct,directionalEdgePct,mfePct,maePct,stepOffset,timestampMs,price,structuralScore,tacticalScore,inventoryScore,crowdingRiskScore,tradeabilityScore,oiDeltaPct,flowDeltaPct,confirmedStage,oiRegime,flowRegime,consensusLabel,tradeabilityTier,exitFlag\n")
+        writeCsvTo(outcomes, this)
+    }
+
+    /** Streams outcome trajectory CSV rows into [appendable] without buffering the entire export. */
+    fun writeCsvTo(outcomes: List<TrackedOutcome>, appendable: Appendable) {
+        appendable.append("outcomeId,eventId,ruleId,ruleRevision,ruleName,direction,symbol,timeframe,status,triggeredAtMs,expiresAtMs,resolvedAtMs,entryPrice,exitPrice,rawReturnPct,directionalEdgePct,mfePct,maePct,missingFields,stepOffset,timestampMs,isClosed,price,structuralScore,tacticalScore,inventoryScore,crowdingRiskScore,tradeabilityScore,oiDeltaPct,flowDeltaPct,confirmedStage,oiRegime,flowRegime,consensusLabel,tradeabilityTier,exitFlag\n")
         for (o in outcomes) {
-            val pts = o.scanPoints.ifEmpty { listOf<OutcomeScanPoint?>(null) }
+            val missingJoined = o.missingFields.joinToString("|")
+            val pts = o.scanPoints.sortedBy { it.stepOffset }.ifEmpty { listOf<OutcomeScanPoint?>(null) }
             for (pt in pts) {
                 val cols = listOf(
                     o.outcomeId,
@@ -91,8 +97,10 @@ object OutcomeTrajectoryFormatter {
                     ExportSchemaMetadata.formatCsvDouble(o.directionalEdgePct),
                     ExportSchemaMetadata.formatCsvDouble(o.mfePct),
                     ExportSchemaMetadata.formatCsvDouble(o.maePct),
+                    missingJoined,
                     pt?.stepOffset?.toString().orEmpty(),
                     ExportSchemaMetadata.formatCsvLong(pt?.timestampMs),
+                    pt?.isClosed?.toString().orEmpty(),
                     ExportSchemaMetadata.formatCsvDouble(pt?.price),
                     ExportSchemaMetadata.formatCsvDouble(pt?.structuralScore),
                     ExportSchemaMetadata.formatCsvDouble(pt?.tacticalScore),
@@ -108,8 +116,8 @@ object OutcomeTrajectoryFormatter {
                     pt?.tradeabilityTier.orEmpty(),
                     pt?.exitFlag.orEmpty()
                 )
-                append(cols.joinToString(",") { ExportSchemaMetadata.csvEscape(it) })
-                append('\n')
+                appendable.append(cols.joinToString(",") { ExportSchemaMetadata.csvEscape(it) })
+                appendable.append('\n')
             }
         }
     }

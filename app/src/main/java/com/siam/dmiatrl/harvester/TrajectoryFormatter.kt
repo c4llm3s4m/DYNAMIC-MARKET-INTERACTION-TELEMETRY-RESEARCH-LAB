@@ -19,7 +19,11 @@ data class FormattedTrajectoryRow(
     val oiDeltaText: String,
     val flowText: String,
     val buySellText: String,
-    val flagsText: String
+    val stageText: String,
+    val oiFlowRegimeText: String,
+    val consensusTierText: String,
+    val flagsText: String,
+    val roleLabel: String
 )
 
 object TrajectoryFormatter {
@@ -53,29 +57,59 @@ object TrajectoryFormatter {
     fun formatRows(event: RecordedTelemetryEvent): List<FormattedTrajectoryRow> {
         val pre = event.preTriggerPoints
         val post = event.postTriggerPoints
+        val t0Ts = event.triggerTimestampMs
         val triggerPrice = event.numericValues["scanner.livePrice"] ?: 0.0
         val out = ArrayList<FormattedTrajectoryRow>(pre.size + 1 + post.size)
 
         pre.forEachIndexed { idx, pt ->
             val offset = idx - pre.size
-            out.add(buildRow("t$offset", offset, false, pt.isClosed, pt.price, pt.numericValues, emptyList()))
+            out.add(
+                buildRow(
+                    stepLabel = "t$offset",
+                    offset = offset,
+                    timestampMs = pt.timestampMs,
+                    t0TimestampMs = t0Ts,
+                    isTrigger = false,
+                    isClosed = pt.isClosed,
+                    price = pt.price,
+                    nums = pt.numericValues,
+                    enums = pt.enumValues,
+                    flags = pt.missingFields
+                )
+            )
         }
 
         out.add(
             buildRow(
                 stepLabel = "t0",
                 offset = 0,
+                timestampMs = t0Ts,
+                t0TimestampMs = t0Ts,
                 isTrigger = true,
                 isClosed = event.isClosed,
                 price = triggerPrice,
                 nums = event.numericValues,
+                enums = event.enumValues,
                 flags = event.missingFields
             )
         )
 
         post.forEachIndexed { idx, pt ->
             val offset = idx + 1
-            out.add(buildRow("t+$offset", offset, false, pt.isClosed, pt.price, pt.numericValues, emptyList()))
+            out.add(
+                buildRow(
+                    stepLabel = "t+$offset",
+                    offset = offset,
+                    timestampMs = pt.timestampMs,
+                    t0TimestampMs = t0Ts,
+                    isTrigger = false,
+                    isClosed = pt.isClosed,
+                    price = pt.price,
+                    nums = pt.numericValues,
+                    enums = pt.enumValues,
+                    flags = pt.missingFields
+                )
+            )
         }
 
         return out
@@ -84,16 +118,25 @@ object TrajectoryFormatter {
     private fun buildRow(
         stepLabel: String,
         offset: Int,
+        timestampMs: Long,
+        t0TimestampMs: Long,
         isTrigger: Boolean,
         isClosed: Boolean,
         price: Double,
         nums: Map<String, Double>,
+        enums: Map<String, String>,
         flags: List<String>
     ): FormattedTrajectoryRow {
+        val deltaSec = (timestampMs - t0TimestampMs) / 1000L
         val deltaLabel = when {
             offset == 0 -> "TRIG"
-            offset < 0 -> "${offset}s"
-            else -> "+${offset}s"
+            deltaSec >= 0L -> "+${deltaSec}s"
+            else -> "${deltaSec}s"
+        }
+        val role = when {
+            offset == 0 -> "TRIGGER"
+            offset < 0 -> "PRE"
+            else -> "POST"
         }
         val s = fmtScore(nums["scanner.structuralDirectionScore"])
         val t = fmtScore(nums["scanner.tacticalDirectionScore"])
@@ -104,6 +147,11 @@ object TrajectoryFormatter {
         val flowDelta = nums["scanner.ofDeltaPct"]
         val flow = fmtSignedPct(flowDelta)
         val bs = formatBuySellPair(flowDelta)
+        val stage = enums["scanner.confirmedStage"]?.takeIf { it.isNotBlank() } ?: "--"
+        val oiReg = enums["scanner.oiActiveRegime"]?.takeIf { it.isNotBlank() } ?: "--"
+        val flReg = enums["scanner.ofActiveRegime"]?.takeIf { it.isNotBlank() } ?: "--"
+        val cons = enums["scanner.consensusState"]?.takeIf { it.isNotBlank() } ?: "--"
+        val tier = enums["scanner.tradeabilityTier"]?.takeIf { it.isNotBlank() } ?: "--"
         val flagTxt = when {
             flags.isNotEmpty() -> "${flags.size} miss"
             isClosed -> "CLOSED"
@@ -119,7 +167,11 @@ object TrajectoryFormatter {
             oiDeltaText = oi,
             flowText = flow,
             buySellText = bs,
-            flagsText = flagTxt
+            stageText = stage,
+            oiFlowRegimeText = "$oiReg / $flReg",
+            consensusTierText = "$cons\n$tier",
+            flagsText = flagTxt,
+            roleLabel = role
         )
     }
 

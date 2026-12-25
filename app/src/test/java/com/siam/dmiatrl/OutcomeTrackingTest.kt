@@ -106,6 +106,27 @@ class OutcomeTrackingTest {
         assertTrue(csv.contains("EARLY BULL"))
     }
 
+    @Test
+    fun neutralPreservesRawExcursionsWhileExcludedFromWinRate() {
+        val rawRet = OutcomeMath.computeRawReturnPct(100.0, 97.5)!!
+        assertEquals(-2.5, rawRet, 1e-9)
+        assertNull(OutcomeMath.computeDirectionalEdgePct(RuleDirection.NEUTRAL, rawRet))
+        val exc = OutcomeMath.computeExcursionPct(RuleDirection.NEUTRAL, rawRet)!!
+        assertEquals(-2.5, exc, 1e-9)
+        assertEquals(1.5, OutcomeMath.updatedMfe(1.5, exc)!!, 1e-9)
+        assertEquals(-2.5, OutcomeMath.updatedMae(-0.5, exc)!!, 1e-9)
+
+        val buf = StringBuilder()
+        OutcomeTrajectoryFormatter.writeCsvTo(
+            listOf(sampleOutcome("n1", RuleDirection.NEUTRAL, OutcomeStatus.RESOLVED, edge = null).copy(missingFields = listOf("Card 3 SMPE"))),
+            buf
+        )
+        val csv = buf.toString()
+        assertTrue(csv.contains("missingFields"))
+        assertTrue(csv.contains("isClosed"))
+        assertTrue(csv.contains("Card 3 SMPE"))
+    }
+
     private fun sampleOutcome(
         id: String,
         direction: RuleDirection,

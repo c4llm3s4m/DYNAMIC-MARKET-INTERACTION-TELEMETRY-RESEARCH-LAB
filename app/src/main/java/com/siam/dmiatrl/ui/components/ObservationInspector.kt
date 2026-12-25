@@ -37,6 +37,8 @@ import com.siam.dmiatrl.engine.FullTelemetryState
 import com.siam.dmiatrl.telemetry.IndicatorBarSnapshot
 import com.siam.dmiatrl.telemetry.TelemetryAvailability
 import com.siam.dmiatrl.telemetry.TelemetrySnapshot
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.OutlinedButton
 import java.util.Locale
 import com.siam.dmiatrl.ui.theme.BearRed
@@ -66,6 +68,8 @@ fun ObservationInspector(
     selectedBarTelemetry: FullTelemetryState? = null,
     isSelectedBarHistorical: Boolean = false,
     onSaveSnapshot: (() -> Unit)? = null,
+    onCaptureSelected: (() -> Unit)? = null,
+    onInspectTelemetry: (() -> Unit)? = null,
     onCreateRule: (() -> Unit)? = null,
     onInspectHistory: (() -> Unit)? = null
 ) {
@@ -249,12 +253,14 @@ fun ObservationInspector(
                             }
                         }
 
-                        if (onSaveSnapshot != null || onCreateRule != null || onInspectHistory != null) {
+                        if (onSaveSnapshot != null || onCaptureSelected != null || onInspectTelemetry != null || onCreateRule != null || onInspectHistory != null) {
                             Spacer(modifier = Modifier.height(10.dp))
                             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
                             Spacer(modifier = Modifier.height(8.dp))
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
@@ -270,10 +276,21 @@ fun ObservationInspector(
                                         text = av.label,
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                         color = avColor,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.padding(end = 4.dp)
                                     )
-                                } else {
-                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                                if (onInspectTelemetry != null && selection is ChartSelection.CandleSelection) {
+                                    OutlinedButton(onClick = onInspectTelemetry) {
+                                        Text("Inspect Telemetry", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                                if (onCaptureSelected != null && selection is ChartSelection.CandleSelection) {
+                                    OutlinedButton(
+                                        onClick = onCaptureSelected,
+                                        enabled = !isSelectedBarHistorical || selectedBarTelemetry != null
+                                    ) {
+                                        Text("Capture Selected", style = MaterialTheme.typography.labelSmall)
+                                    }
                                 }
                                 if (onCreateRule != null) {
                                     OutlinedButton(onClick = onCreateRule) {

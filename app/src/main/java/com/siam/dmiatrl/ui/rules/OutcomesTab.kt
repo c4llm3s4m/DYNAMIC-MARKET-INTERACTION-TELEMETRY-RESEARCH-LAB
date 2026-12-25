@@ -128,7 +128,7 @@ fun OutcomesTab(
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        TerminalActionButton("Save Trajectories", accent = TerminalPalette.Cyan, onClick = onSaveTrajectories)
+                        TerminalActionButton("Export Trajectories", accent = TerminalPalette.Cyan, onClick = onSaveTrajectories)
                         TerminalActionButton(
                             "Clear Resolved",
                             accent = TerminalPalette.Coral,
@@ -182,7 +182,7 @@ fun OutcomesTab(
                     Text("NO TRACKED OUTCOMES", color = TerminalPalette.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp)
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Forward outcomes start automatically when a Capture When rule triggers. NEUTRAL rules are excluded from Win Rate / Avg Edge.",
+                        text = "Forward outcomes start automatically when a Capture When rule triggers (manual Capture Selected single-point events do not create outcomes). NEUTRAL outcomes preserve raw MFE/MAE but are excluded from Win Rate / Avg Edge.",
                         color = TerminalPalette.Muted,
                         fontSize = 12.sp
                     )
@@ -306,7 +306,13 @@ fun OutcomesTab(
                                             val lbl = if (pt.stepOffset == 0) "t0" else if (pt.stepOffset > 0) "t+${pt.stepOffset}" else "t${pt.stepOffset}"
                                             Text(
                                                 text = "$lbl: ${pt.numericValues.entries.joinToString(" · ") { (k, v) -> "${k.substringAfterLast('.')}=${String.format(Locale.US, "%.2f", v)}" }}",
-                                                style = TerminalNumStyle.copy(color = TerminalPalette.TextSecondary, fontSize = 10.sp)
+                                                style = TerminalNumStyle.copy(color = TerminalPalette.TextSecondary, fontSize = 10.sp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable {
+                                                        selectedRowObs = TrajectoryRowSelector.fromOutcomeScanPoint(o, pt)
+                                                    }
+                                                    .padding(vertical = 2.dp)
                                             )
                                         }
                                     }

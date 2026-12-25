@@ -112,7 +112,6 @@ fun RuleStudioSheet(
     onDuplicateRule: (String) -> Unit,
     onDeleteRule: (String) -> Unit,
     onLoadRevisions: suspend (String) -> List<RuleRevisionSnapshot>,
-    onCaptureNow: () -> Unit,
     onStartCaptureWhen: (ResearchRule, List<String>, List<Timeframe>, HarvestSessionConfig) -> Unit,
     onStartIndependent: (List<String>, List<Timeframe>, HarvestSessionConfig) -> Unit,
     onStopSession: (String) -> Unit,
@@ -120,6 +119,7 @@ fun RuleStudioSheet(
     onExportCsv: () -> Unit,
     onExportJson: () -> Unit,
     onSaveTrajectories: () -> Unit,
+    onExportEventTrajectory: ((RecordedTelemetryEvent) -> Unit)? = null,
     onClearResolvedOutcomes: () -> Unit,
     onToggleSymTf: () -> Unit,
     onSetDateFilterDays: (Int) -> Unit,
@@ -441,6 +441,7 @@ fun RuleStudioSheet(
 
                             RuleStudioTab.EVENTS -> EventsTab(
                                 events = ruleEvents,
+                                onExportTrajectory = onExportEventTrajectory,
                                 onCreateRuleDraft = { seeded ->
                                     draft = seeded
                                     editingExistingId = null
@@ -469,7 +470,6 @@ fun RuleStudioSheet(
                             RuleStudioTab.ML_HARVEST -> HarvestTab(
                                 currentSymbol = currentSymbol,
                                 currentTimeframe = currentTimeframe,
-                                hasLiveTelemetry = hasLiveTelemetry,
                                 rules = rules,
                                 sessions = sessions,
                                 storageStats = storageStats,
@@ -481,7 +481,6 @@ fun RuleStudioSheet(
                                 skipSnapshots = skipSnapshots,
                                 diskLowWarning = diskLowWarning,
                                 lastNotice = harvesterNotice,
-                                onCaptureNow = onCaptureNow,
                                 onStartCaptureWhen = onStartCaptureWhen,
                                 onStartIndependent = onStartIndependent,
                                 onStopSession = onStopSession,

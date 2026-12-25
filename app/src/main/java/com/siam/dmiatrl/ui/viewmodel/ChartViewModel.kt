@@ -1282,16 +1282,111 @@ class ChartViewModel(
     suspend fun loadRuleRevisions(ruleId: String): List<RuleRevisionSnapshot> =
         ruleStore.listRevisions(ruleId)
 
-    fun captureNow() {
-        val state = _fullTelemetry.value ?: return
-        val latest = windowState.value.latestCandle
-        harvesterCoordinator.captureNow(
-            state = state,
-            isClosed = latest?.isClosed ?: true
-        )
+    fun captureNow() = captureSelectedObservation()
+
+    /**
+     * Chart-driven manual capture:
+     * - If a historical `CandleSelection` is active (`openTimeMs < latestOpen`), strictly requires
+     *   causal `_selectedBarTelemetry` and NEVER substitutes `_fullTelemetry` (latest live state).
+     * - If a `PriceSelection` is active, rejects explicitly (a price line is not a telemetry snapshot).
+     * - If a live/latest candle is selected (or no older candle is selected), records `DMIATRL_LIVE_CAPTURE`
+     *   even if that latest candle happens to be closed.
+     */
+    fun captureSelectedObservation() {
+        val chrome = _chromeState.value
+        val sel = chrome.selection
+        val window = windowState.value
+        val nowMs = System.currentTimeMillis()
+        when (sel) {
+            is ChartSelection.PriceSelection -> {
+                _chromeState.update {
+                    it.copy(statusNotice = "Price line is not a telemetry snapshot — select a candle to capture.")
+                }
+                return
+            }
+            is ChartSelection.RangeSelection -> {
+                _chromeState.update {
+                    it.copy(statusNotice = "Range selected — use 'Save Obs' to store candle rows or select a single candle to capture telemetry.")
+                }
+                return
+            }
+            is ChartSelection.CandleSelection -> {
+                val candle = window.findCandleByOpenTime(sel.openTimeMs)
+                val ohlcv = candle?.let {
+                    com.siam.dmiatrl.harvester.CandleOhlcvSummary(
+                        open = it.open,
+                        high = it.high,
+                        low = it.low,
+                        close = it.close,
+                        volume = it.volume,
+                        isClosed = it.isClosed
+                    )
+                } ?: com.siam.dmiatrl.harvester.CandleOhlcvSummary(
+                    open = sel.open,
+                    high = sel.high,
+                    low = sel.low,
+                    close = sel.close,
+                    volume = sel.volume,
+                    isClosed = sel.isClosed
+                )
+                if (_isSelectedBarHistorical.value) {
+                    val histState = _selectedBarTelemetry.value
+                    if (histState == null || histState.barOpenTimeMs != sel.openTimeMs) {
+                        _chromeState.update {
+                            it.copy(statusNotice = "Historical telemetry for selected candle is unavailable or still computing — live state was NOT substituted.")
+                        }
+                        return
+                    }
+                    harvesterCoordinator.captureNow(
+                        state = histState,
+                        isClosed = sel.isClosed,
+                        symbolCapturedAtMs = nowMs,
+                        isHistoricalSelection = true,
+                        observationTimestampMs = sel.closeTimeMs,
+                        selectionType = "CANDLE",
+                        ohlcv = ohlcv
+                    )
+                } else {
+                    val liveState = _fullTelemetry.value ?: return
+                    harvesterCoordinator.captureNow(
+                        state = liveState,
+                        isClosed = sel.isClosed,
+                        symbolCapturedAtMs = nowMs,
+                        isHistoricalSelection = false,
+                        observationTimestampMs = sel.closeTimeMs,
+                        selectionType = "CANDLE",
+                        ohlcv = ohlcv
+                    )
+                }
+            }
+            null -> {
+                val liveState = _fullTelemetry.value ?: return
+                val latest = window.latestCandle
+                val ohlcv = latest?.let {
+                    com.siam.dmiatrl.harvester.CandleOhlcvSummary(
+                        open = it.open,
+                        high = it.high,
+                        low = it.low,
+                        close = it.close,
+                        volume = it.volume,
+                        isClosed = it.isClosed
+                    )
+                }
+                harvesterCoordinator.captureNow(
+                    state = liveState,
+                    isClosed = latest?.isClosed ?: false,
+                    symbolCapturedAtMs = nowMs,
+                    isHistoricalSelection = false,
+                    observationTimestampMs = nowMs,
+                    selectionType = "LIVE_CHART",
+                    ohlcv = ohlcv
+                )
+            }
+        }
         viewModelScope.launch {
             kotlinx.coroutines.delay(150L)
             refreshRulesAndHarvester()
+            _chromeState.update { it.copy(statusNotice = harvesterCoordinator.lastNotice.value) }
         }
     }
 
@@ -1329,27 +1424,42 @@ class ChartViewModel(
         }
     }
 
-    fun exportHarvesterCsv(out: OutputStream) {
+    fun exportMlHarvestCsv(out: OutputStream) {
         viewModelScope.launch {
             try {
-                val rows = out.use { harvesterCoordinator.exportCsv(it) }
-                _chromeState.update { it.copy(statusNotice = "Exported $rows harvester row(s) to CSV") }
+                val rows = out.use { harvesterCoordinator.exportMlHarvestCsv(it) }
+                _chromeState.update { it.copy(statusNotice = "Exported $rows ML Harvest row(s) to CSV") }
             } catch (e: Exception) {
-                _chromeState.update { it.copy(statusNotice = "CSV export failed: ${e.message}") }
+                _chromeState.update { it.copy(statusNotice = "ML Harvest CSV export failed: ${e.message}") }
             }
         }
     }
 
-    fun exportHarvesterJson(out: OutputStream) {
+    fun exportMlHarvestJson(out: OutputStream) {
         viewModelScope.launch {
             try {
-                val rows = out.use { harvesterCoordinator.exportJson(it) }
-                _chromeState.update { it.copy(statusNotice = "Exported $rows harvester row(s) to JSON") }
+                val rows = out.use { harvesterCoordinator.exportMlHarvestJson(it) }
+                _chromeState.update { it.copy(statusNotice = "Exported $rows ML Harvest row(s) to JSON") }
             } catch (e: Exception) {
-                _chromeState.update { it.copy(statusNotice = "JSON export failed: ${e.message}") }
+                _chromeState.update { it.copy(statusNotice = "ML Harvest JSON export failed: ${e.message}") }
             }
         }
     }
+
+    fun exportEventTrajectoryJson(event: RecordedTelemetryEvent, out: OutputStream) {
+        viewModelScope.launch {
+            try {
+                val rows = out.use { harvesterCoordinator.exportEventTrajectoryJson(event, it) }
+                _chromeState.update { it.copy(statusNotice = "Exported trajectory ($rows row(s)) to JSON") }
+            } catch (e: Exception) {
+                _chromeState.update { it.copy(statusNotice = "Trajectory export failed: ${e.message}") }
+            }
+        }
+    }
+
+    fun exportHarvesterCsv(out: OutputStream) = exportMlHarvestCsv(out)
+
+    fun exportHarvesterJson(out: OutputStream) = exportMlHarvestJson(out)
 
     fun exportTrajectoriesJson(out: OutputStream) {
         viewModelScope.launch {
@@ -1369,11 +1479,76 @@ class ChartViewModel(
         }
     }
 
+    fun buildInspectObservationForSelection(): com.siam.dmiatrl.rule.TrajectoryRowObservation? {
+        val chrome = _chromeState.value
+        val candleSel = chrome.selection as? ChartSelection.CandleSelection ?: return null
+        val isHist = _isSelectedBarHistorical.value
+        val ft = if (isHist) _selectedBarTelemetry.value else (_selectedBarTelemetry.value ?: _fullTelemetry.value)
+        if (ft != null && ft.symbol == candleSel.symbol && ft.barOpenTimeMs == candleSel.openTimeMs) {
+            val nums = LinkedHashMap<String, Double>(ft.toNumericMap())
+            nums.putIfAbsent("scanner.livePrice", candleSel.close)
+            val missing = buildList {
+                if (!ft.card3.available) add("Card 3 SMPE")
+                if (!ft.card6.available) add("Card 6 OI Flow")
+                if (!ft.card7.available) add("Card 7 Order Flow")
+            }
+            val avail = when {
+                nums.isEmpty() -> TelemetryAvailability.NO_DATA
+                missing.isNotEmpty() -> TelemetryAvailability.PARTIAL
+                else -> TelemetryAvailability.AVAILABLE
+            }
+            return com.siam.dmiatrl.rule.TrajectoryRowObservation(
+                eventId = "chart-${candleSel.symbol}-${candleSel.timeframe.apiValue}-${candleSel.openTimeMs}",
+                observationId = "chart:${candleSel.symbol}:${candleSel.timeframe.apiValue}:${candleSel.openTimeMs}",
+                symbol = candleSel.symbol,
+                timeframe = candleSel.timeframe,
+                timestampMs = candleSel.closeTimeMs,
+                barOpenTimeMs = candleSel.openTimeMs,
+                stepOffset = 0,
+                relativeStepLabel = if (isHist) "HIST" else "LIVE",
+                isClosed = candleSel.isClosed,
+                sourceType = if (isHist) {
+                    com.siam.dmiatrl.telemetry.ObservationSourceType.DMIATRL_HISTORICAL_RECONSTRUCTION
+                } else {
+                    com.siam.dmiatrl.telemetry.ObservationSourceType.DMIATRL_LIVE_CAPTURE
+                },
+                availability = avail,
+                numericValues = nums,
+                enumValues = ft.toEnumMap(),
+                booleanValues = ft.toBooleanMap(),
+                missingFieldIds = missing.toSet()
+            )
+        }
+        // Fallback ONLY to Scanner CSV snapshot aligned to this exact candle (never live state!).
+        val snap = _telemetryAlignment.value?.snapshots?.lastOrNull() ?: return null
+        return com.siam.dmiatrl.rule.TrajectoryRowObservation(
+            eventId = snap.observationId,
+            observationId = snap.observationId,
+            symbol = snap.symbol,
+            timeframe = snap.timeframe,
+            timestampMs = snap.capturedAtMs,
+            barOpenTimeMs = snap.barOpenTimeMs,
+            stepOffset = 0,
+            relativeStepLabel = "CSV",
+            isClosed = candleSel.isClosed,
+            sourceType = com.siam.dmiatrl.telemetry.ObservationSourceType.SCANNER_IMPORTED_CAPTURE,
+            availability = TelemetryAvailability.PARTIAL,
+            numericValues = snap.numericValues,
+            enumValues = snap.enumValues,
+            booleanValues = snap.booleanValues
+        )
+    }
+
     fun buildRuleDraftFromSelection(): ResearchRule {
         val chrome = _chromeState.value
         val sel = chrome.selection
         val align = _telemetryAlignment.value
-        val ft = _selectedBarTelemetry.value ?: _fullTelemetry.value
+        val ft = if (_isSelectedBarHistorical.value) {
+            // Never silently substitute live market telemetry when an older candle is selected.
+            _selectedBarTelemetry.value
+        } else {
+            _selectedBarTelemetry.value ?: _fullTelemetry.value
+        }
         val conditions = ArrayList<RuleCondition>()
 
         // Rule Studio uses ONLY Card 1–9 + VALT telemetry (`scanner.*`). Chart indicators excluded.
@@ -1457,13 +1632,26 @@ class ChartViewModel(
         }
 
         val provenance = sel?.let {
-            RuleAnchorProvenance.fromSelection(
+            val base = RuleAnchorProvenance.fromSelection(
                 selection = it,
                 observationIds = align?.snapshots?.map { s -> s.observationId } ?: emptyList(),
                 availability = resolvedAvailability,
                 sourceSummary = when (it) {
                     is ChartSelection.CandleSelection ->
-                        if (it.isClosed) "DMIATRL_HISTORICAL_RECONSTRUCTION (Cards 1-9 causal)" else "DMIATRL_LIVE_CAPTURE (Cards 1-9)"
+                        if (_isSelectedBarHistorical.value) "DMIATRL_HISTORICAL_RECONSTRUCTION (Cards 1-9 causal)" else "DMIATRL_LIVE_CAPTURE (Cards 1-9)"
+                    is ChartSelection.RangeSelection -> "RANGE_SELECTION"
+                    is ChartSelection.PriceSelection -> "PRICE_ANCHOR"
+                }
+            )
+            base.copy(
+                referenceTimestampMs = when (it) {
+                    is ChartSelection.CandleSelection -> it.closeTimeMs
+                    is ChartSelection.RangeSelection -> it.endTimestampMs
+                    is ChartSelection.PriceSelection -> it.referenceTimestampMs
+                },
+                sourceClassification = when (it) {
+                    is ChartSelection.CandleSelection ->
+                        if (_isSelectedBarHistorical.value) "DMIATRL_HISTORICAL_RECONSTRUCTION" else "DMIATRL_LIVE_CAPTURE"
                     is ChartSelection.RangeSelection -> "RANGE_SELECTION"
                     is ChartSelection.PriceSelection -> "PRICE_ANCHOR"
                 }
